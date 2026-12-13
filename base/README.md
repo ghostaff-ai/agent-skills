@@ -34,6 +34,7 @@ full text.
 | `superpowers` | repos that adopt `ship-a-feature` | which superpowers flows it replaces |
 | `setup` | every repo | where instructions and skills live |
 | `ui` | repos with a user interface | minimal screens, low cognitive load, a guideline review |
+| `principles` | repos with code | lessons repos' decisions paid for: checks over prose, fail closed, one source, observe |
 
 ## What enforces each rule
 
@@ -51,3 +52,4 @@ holds. A row with "nothing" is the next candidate.
 | One decision message, then land | `autonomy` | `pr-land.js` enforces the landing half; the asking half is prose |
 | The rest of `proactive`, `health` | | nothing; judgment calls |
 | Minimal, accessible screens | `ui` | nothing; the Vercel guideline review is still an agent reading a list |
+| Each lesson in `principles` | `principles` | nothing shared; each repo's `maintaining-decisions` *enforce* pass files the check |
