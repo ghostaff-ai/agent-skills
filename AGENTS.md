@@ -46,6 +46,7 @@ and is loaded into every session there. Keep each one short and free of project 
 - `skills/decision-deck/SKILL.md`: brings decisions to the human as a claude.ai deck of cards (`page.html`, `example-card.json`) and reads the answers back.
 - `scripts/pr-land.js`, `scripts/decide.js`: the landing loop (run as `pnpm pr:land` in consumers).
 - `scripts/plans-map.js`: the plans map generator and block validator (agent-plans v2 spec).
+- `scripts/decisions-index.js`: the decisions index generator and block validator (agent-plans `maintaining-decisions`); `--for <base>` lists the decisions a diff touches, `--due` the rechecks due.
 - `scripts/agent-env.sh`, `scripts/lib/agent-slots.sh`: per-worktree slot allocation.
 - `scripts/agent-capacity.js`, `scripts/agent-dispatch.sh`, `scripts/pr-land-bg.sh`,
   `scripts/agent-reap.sh`: admit, launch, land and reap a worker.
