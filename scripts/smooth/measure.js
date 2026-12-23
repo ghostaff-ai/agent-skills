@@ -149,7 +149,8 @@ const playOnce = (device, config, flow, out) => {
     sleep(step.seconds);
     const end = Number(device.shell('cat /proc/uptime').split(' ')[0]);
     fs.writeFileSync(path.join(out, `${step.name}.png`), device.adb(['exec-out', 'screencap -p'], { encoding: 'buffer' }));
-    return { name: step.name, start, end, ...memoryOf(device, pkg) };
+    const pid = Number(device.shell(`pidof ${pkg}`).trim().split(' ')[0]);
+    return { name: step.name, pid, start, end, ...memoryOf(device, pkg) };
   });
   fs.writeFileSync(path.join(out, 'steps.json'), JSON.stringify(steps, null, 1));
   device.shell('killall -TERM perfetto');
@@ -163,15 +164,14 @@ const ANALYZE = ['--from', 'perfetto==0.60.0', 'python', '-I', path.join(__dirna
 
 const why = (dir, stepName) => {
   const steps = JSON.parse(fs.readFileSync(path.join(dir, 'steps.json'), 'utf8'));
-  const step = steps.find(({ name }) => name === stepName);
-  if (!step) throw new Error(`No step "${stepName}": ${steps.map(({ name }) => name).join(', ')}`);
-  const args = [...ANALYZE, 'why', path.join(dir, 'trace.pftrace'), loadConfig().package, String(step.start), String(step.end)];
-  if (spawnSync('uvx', args, { stdio: 'inherit' }).status !== 0) throw new Error('The trace could not be read');
+  if (!steps.some(({ name }) => name === stepName)) throw new Error(`No step "${stepName}": ${steps.map(({ name }) => name).join(', ')}`);
+  const args = [...ANALYZE, 'why', path.join(dir, 'trace.pftrace'), stepName];
+  if (spawnSync('uvx', args, { input: JSON.stringify(steps), stdio: ['pipe', 'inherit', 'inherit'] }).status !== 0) throw new Error('The trace could not be read');
 };
 
-const analyse = async ({ trace, steps }, pkg) => {
+const analyse = async ({ trace, steps }) => {
   const reading = promisify(execFile)(
-    'uvx', [...ANALYZE, trace, pkg],
+    'uvx', [...ANALYZE, trace],
     { encoding: 'utf8', maxBuffer: 1 << 28 },
   );
   reading.child.stdin.end(JSON.stringify(steps));
@@ -229,7 +229,7 @@ const run = async (flowName, { device: serial, apk, out, runs: plays = String(RU
     loads.push(load);
     return playOnce(device, config, flow, path.join(out, `run-${i + 1}`));
   });
-  const runs = await Promise.all(recordings.map((recording) => analyse(recording, config.package)));
+  const runs = await Promise.all(recordings.map((recording) => analyse(recording)));
   const steps = flow.steps.map(({ name }, index) => {
     const samples = runs.map((steps_) => steps_[index]);
     const metrics = Object.keys(samples[0]).filter((key) => key !== 'name');

@@ -1,7 +1,7 @@
 """How smooth each step of a recorded flow was. Called by measure.js.
 
-analyze.py <trace> <package> < steps.json   (steps: name, start and end in device uptime seconds)
-analyze.py why <trace> <package> <start> <end>   what the app's threads did in between, longest first,
+analyze.py <trace> < steps.json   (steps: name, pid of the app at its end, start and end in device uptime seconds)
+analyze.py why <trace> <step> < steps.json   what the app's threads did in between, longest first,
     then the longest frame taken apart and when the JavaScript was busy
 
 Per step: lateFrames, frames that took over a 60 Hz slot on the main or the render
@@ -18,15 +18,17 @@ SLOT_NS = 16.7e6
 HALF_SECOND = 500_000_000
 
 
-def app_threads(tp, package):
+def app_threads(tp, steps):
+    # By pid, never by name: a process born while recording can stay «zygote64» in the trace.
+    pids = ','.join(str(pid) for pid in sorted({step['pid'] for step in steps}))
     rows = list(tp.query(f"""
         select t.utid, t.name, t.tid = p.pid as is_main from thread t join process p using (upid)
-        where p.name = '{package}'"""))
+        where p.pid in ({pids})"""))
     main = [r.utid for r in rows if r.is_main]
     render = [r.utid for r in rows if r.name == 'RenderThread']
     js = [r.utid for r in rows if r.name and r.name.startswith('mqt_v_js')]
     if not (main and render and js):
-        raise SystemExit(f'{package}: main, render or JS thread missing from the trace, nothing to judge')
+        raise SystemExit(f'app processes {pids}: main, render or JS thread missing from the trace, nothing to judge')
     return main, render, js
 
 
@@ -45,15 +47,19 @@ def running_ms(tp, utids, start, end):
     return row.ns / 1e6
 
 
-def judge(tp, package, steps):
-    main, render, js = app_threads(tp, package)
+def judge(tp, steps):
+    main, render, js = app_threads(tp, steps)
     frames = slices(tp, main, 'Choreographer#doFrame%') + slices(tp, render, 'DrawFrame%')
     if not frames:
         raise SystemExit('No frames in the trace: was the screen on?')
     out = []
     for step in steps:
+        step = {key: value for key, value in step.items() if key != 'pid'}
         start, end = int(step.pop('start') * 1e9), int(step.pop('end') * 1e9)
-        late = [dur for ts, dur in frames if start <= ts < end and dur > SLOT_NS]
+        drawn = [dur for ts, dur in frames if start <= ts < end]
+        if not drawn and not running_ms(tp, js, start, end):
+            raise SystemExit(f"{step['name']}: the app did nothing at all, so it was not recorded; zeros would read as smooth")
+        late = [dur for dur in drawn if dur > SLOT_NS]
         out.append({
             **step,
             'lateFrames': len(late),
@@ -64,9 +70,10 @@ def judge(tp, package, steps):
     return out
 
 
-def why(tp, package, start, end):
-    main, render, js = app_threads(tp, package)
-    start, end = int(start * 1e9), int(end * 1e9)
+def why(tp, steps, name):
+    main, render, js = app_threads(tp, steps)
+    step = next(step for step in steps if step['name'] == name)
+    start, end = int(step['start'] * 1e9), int(step['end'] * 1e9)
     for label, utids in (('main', main), ('render', render), ('js', js)):
         ids = ','.join(map(str, utids))
         print(f'== {label}: {running_ms(tp, utids, start, end):.0f} ms of processor')
@@ -102,6 +109,6 @@ def longest_frame(tp, main, start, end):
 
 if __name__ == '__main__':
     if sys.argv[1] == 'why':
-        why(TraceProcessor(trace=sys.argv[2]), sys.argv[3], float(sys.argv[4]), float(sys.argv[5]))
+        why(TraceProcessor(trace=sys.argv[2]), json.load(sys.stdin), sys.argv[3])
     else:
-        print(json.dumps(judge(TraceProcessor(trace=sys.argv[1]), sys.argv[2], json.load(sys.stdin))))
+        print(json.dumps(judge(TraceProcessor(trace=sys.argv[1]), json.load(sys.stdin))))
