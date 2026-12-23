@@ -42,6 +42,10 @@ multiple projects as a git submodule so a single copy is the source of truth.
   classified as identical (move here, vendor into both) or a pattern (port, adapted) and by
   the target's `## Approval`, and a ledger at `docs/harvest/<source>.md` in the target keeps
   a recurring run to what is new. Plans only; feeds `review-ideas` and `advance-plans`.
+- **smooth-app** — makes one flow of a React Native app smoother by measurement: claim it
+  (a git ref on `origin`, so two people's agents never take the same one), play it on a
+  release build with a system trace, find the cause, fix one thing, compare, keep or drop.
+  `scripts/smooth/`; the repo's app, sign-in and flows are data in `.agents/smooth.config.json`.
 
 **Base sections**
 
@@ -266,6 +270,54 @@ Optionally add a `## Enhance` section to `AGENTS.md` (format in the skill).
 ```sh
 ln -s ../_shared/skills/harvest .agents/skills/harvest
 ```
+
+### Smoothness passes
+
+`smooth-app` needs `adb`, `uvx` and [Maestro](https://maestro.dev) (for the sign-in) on the
+machine, and a way to build a release APK that carries test data:
+
+```sh
+ln -s ../_shared/skills/smooth-app .agents/skills/smooth-app
+ln -s ../.agents/_shared/scripts/smooth scripts/smooth
+```
+
+Add to `package.json`: `"smooth:claim": "node scripts/smooth/claim.js"` and
+`"smooth:measure": "node scripts/smooth/measure.js"`. Then `.agents/smooth.config.json`:
+
+```json
+{
+  "package": "com.example.app.dev",
+  "commands": { "device": "pnpm e2e:avd", "build": "pnpm e2e:build" },
+  "pages": "docs/ops/smoothness",
+  "reversePorts": [54321],
+  "login": { "flow": ".maestro/login.yaml", "signedOut": "signin-email", "env": { "SERVER": "http://127.0.0.1" } },
+  "flows": {
+    "home": {
+      "what": "Open the app and go down Home",
+      "data": "why this data is heavy enough to show a problem",
+      "as": { "EMAIL": "someone@example.com" },
+      "open": [{ "waitFor": "home-tab" }],
+      "code": ["app/home.tsx"],
+      "steps": [
+        { "name": "launch", "do": { "launch": true }, "seconds": 8 },
+        { "name": "scroll", "do": { "scroll": 4 }, "seconds": 2 }
+      ]
+    }
+  }
+}
+```
+
+- `login.env` and the flow's `as` reach the Maestro flow as variables, with `APP_ID`.
+  Never put a secret there. An app with no sign-in leaves `login` out.
+- `login.signedOut` is a testID only the sign-in screen shows; with it a session is kept
+  between measurements. Leave it out if the app also opens for guests, or if its test
+  server starts empty each time: it then signs in on every run.
+- `commands.measure` replaces `pnpm smooth:measure run` where a test server has to run beside
+  it (Firebase emulators started around the command, a lock on a shared database).
+- `reversePorts` are the computer's ports the app reaches as its own `localhost`.
+- A claim is a push of `refs/claims/smooth/*`: a `pre-push` hook that runs checks should skip
+  a push that carries nothing else.
+- `pnpm smooth:measure check` says what is missing. Run it in the repo's CI.
 
 ### Adding the orchestration layer
 
