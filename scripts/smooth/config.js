@@ -21,7 +21,6 @@ const problemsOf = (config, root) => {
   need(config.commands?.build && config.commands?.device, 'commands: `build` and `device`, what an agent types for each');
   need(config.pages && fs.existsSync(path.join(root, config.pages)), 'pages: an existing folder with one page per flow');
   if (config.login) {
-    need(config.login.signedOut, 'login.signedOut: a testID only the sign-in screen shows');
     need(config.login.flow && fs.existsSync(path.join(root, config.login.flow)), `login.flow: ${config.login.flow} does not exist`);
   }
   const flows = Object.entries(config.flows || {});

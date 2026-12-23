@@ -48,7 +48,8 @@ APK, both in `.agents/smooth.config.json`. What they must give, in any repo:
   a dev client: its JavaScript is unoptimised. Anything that covers the screen by
   itself (tutorials, permission sheets) is off.
 - **An emulator that draws with the computer's graphics card** (`-gpu host`).
-  Software drawing makes every frame late and hides the real cause.
+  Software drawing makes every frame late and hides the real cause. The SDK's
+  emulator 37.2.13 crashes doing it; 37.3.10 does not (2026-12-23).
 
 Keep each build's APK: `before.apk` is needed again if a number looks wrong. The
 tool signs in by itself, only on emulators, and wipes the app's data there when
@@ -68,6 +69,9 @@ from a busy computer, because other sessions' work looks exactly like jank.
 ```bash
 pnpm smooth:measure run tournament --device <serial> --apk before.apk --out <dir>/before
 ```
+
+If the config has `commands.measure`, use it in place of `pnpm smooth:measure run`:
+the app there needs its test server running, or locked, beside it.
 
 Three plays from a fresh start, about 4 minutes, so run it in the background; a
 table with the median per step (`--runs 1` is a quick look to find the cause;

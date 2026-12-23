@@ -309,6 +309,11 @@ Add to `package.json`: `"smooth:claim": "node scripts/smooth/claim.js"` and
 
 - `login.env` and the flow's `as` reach the Maestro flow as variables, with `APP_ID`.
   Never put a secret there. An app with no sign-in leaves `login` out.
+- `login.signedOut` is a testID only the sign-in screen shows; with it a session is kept
+  between measurements. Leave it out if the app also opens for guests, or if its test
+  server starts empty each time: it then signs in on every run.
+- `commands.measure` replaces `pnpm smooth:measure run` where a test server has to run beside
+  it (Firebase emulators started around the command, a lock on a shared database).
 - `reversePorts` are the computer's ports the app reaches as its own `localhost`.
 - A claim is a push of `refs/claims/smooth/*`: a `pre-push` hook that runs checks should skip
   a push that carries nothing else.

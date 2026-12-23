@@ -186,12 +186,14 @@ const signIn = (device, serial, config, flow) => {
   // An install over the last build keeps the session, and a sign-in costs 40 s:
   // keep it when this tool left it, for this person. Any other one is somebody else's data.
   const who = markOf(config.package, flow.as);
-  if (device.shell(`cat ${SIGNED_IN} 2>/dev/null; true`).trim() !== who) {
+  // An app that also opens for guests has no `signedOut` screen to tell by: it signs in every time.
+  if (!login.signedOut || device.shell(`cat ${SIGNED_IN} 2>/dev/null; true`).trim() !== who) {
     if (!isEmulator(serial)) throw new Error(`${serial} is a real phone: its session may be its owner's, so this tool signs in only on emulators`);
     device.shell(`pm clear ${pkg}`);
+  } else {
+    device.shell(launchCommand(pkg));
+    if (device.findAny([login.signedOut, flow.open[0].waitFor], 60) !== login.signedOut) return;
   }
-  device.shell(launchCommand(pkg));
-  if (device.findAny([login.signedOut, flow.open[0].waitFor], 60) !== login.signedOut) return;
   const values = Object.entries({ APP_ID: pkg, ...login.env, ...flow.as }).flatMap(([key, value]) => ['-e', `${key}=${value}`]);
   const played = spawnSync(MAESTRO, ['--device', serial, 'test', ...values, path.join(repoRoot(), login.flow)], { encoding: 'utf8' });
   if (played.status !== 0) throw new Error(`Sign-in failed:\n${(played.stdout || '').slice(-1500)}${played.stderr || played.error || ''}`);
