@@ -32,6 +32,9 @@ pnpm smooth:claim take tournament    # exit 3: held, pick another flow
 - **A fix that edits a component other flows draw** (a card, an
   avatar, a list shell) also takes `component:<Name>` before the edit. Held? Fix something else
   in your flow first, and say so in the page if it is what is left.
+- **Changing the tools or this skill** takes `component:SmoothTool` first, and a look at the
+  open pull requests of agent-skills, where they live: claims are per repo, so they do not
+  show somebody changing the tools from another one. Two agents once rewrote them the same night.
 - A claim lasts 8 hours; `take` again renews it. Release it when you land or stop.
 - Read the flow's page first (`pages` in the config is their folder): what was tried and did
   not help is there, so nobody tries it twice.
