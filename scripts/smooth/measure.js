@@ -50,8 +50,8 @@ const parseArgs = (argv) => {
   return { rest, options };
 };
 
-/** Two repos' apps can share a device: the mark names the app and the person. */
-const markOf = (pkg, as) => createHash('sha1').update(JSON.stringify([pkg, as])).digest('hex');
+/** Two repos' apps can share a device, and one app two servers: the mark names the app, where it signs in and the person. */
+const markOf = (pkg, env, as) => createHash('sha1').update(JSON.stringify([pkg, env, as])).digest('hex');
 
 const isEmulator = (serial) => serial.startsWith('emulator-');
 
@@ -65,9 +65,9 @@ const centreOf = (xml, testId) => {
 /** Close the app and open it from nothing, as a tap on its icon does. */
 const launchCommand = (pkg) => `am force-stop ${pkg}; monkey -p ${pkg} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1`;
 
-const createDevice = (serial, pkg) => {
+const createDevice = (serial, pkg, exec = execFileSync) => {
   const adb = (args, options = {}) =>
-    execFileSync('adb', ['-s', serial, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, ...options });
+    exec('adb', ['-s', serial, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, ...options });
   const shell = (command) => adb(['shell', command]);
   const screen = () => {
     shell('uiautomator dump /sdcard/smooth.xml >/dev/null 2>&1; true');
@@ -131,6 +131,12 @@ const memoryOf = (device, pkg) => {
   };
 };
 
+const pidOf = (device, pkg, stepName) => {
+  const pid = Number(device.shell(`pidof ${pkg}; true`).trim().split(' ')[0]);
+  if (!pid) throw new Error(`${stepName}: ${pkg} was not running at the end of the step, it crashed or was closed`);
+  return pid;
+};
+
 const playOnce = (device, config, flow, out) => {
   const { package: pkg } = config;
   fs.mkdirSync(out, { recursive: true });
@@ -149,8 +155,7 @@ const playOnce = (device, config, flow, out) => {
     sleep(step.seconds);
     const end = Number(device.shell('cat /proc/uptime').split(' ')[0]);
     fs.writeFileSync(path.join(out, `${step.name}.png`), device.adb(['exec-out', 'screencap -p'], { encoding: 'buffer' }));
-    const pid = Number(device.shell(`pidof ${pkg}`).trim().split(' ')[0]);
-    return { name: step.name, pid, start, end, ...memoryOf(device, pkg) };
+    return { name: step.name, pid: pidOf(device, pkg, step.name), start, end, ...memoryOf(device, pkg) };
   });
   fs.writeFileSync(path.join(out, 'steps.json'), JSON.stringify(steps, null, 1));
   device.shell('killall -TERM perfetto');
@@ -178,14 +183,14 @@ const analyse = async ({ trace, steps }) => {
   return JSON.parse((await reading).stdout);
 };
 
-const signIn = (device, serial, config, flow) => {
+const signIn = (device, serial, config, flow, spawn = spawnSync) => {
   const { package: pkg, login } = config;
   device.shell('svc power stayon true; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
   (config.reversePorts || []).forEach((port) => device.adb(['reverse', `tcp:${port}`, `tcp:${port}`]));
   if (!login) return;
   // An install over the last build keeps the session, and a sign-in costs 40 s:
   // keep it when this tool left it, for this person. Any other one is somebody else's data.
-  const who = markOf(config.package, flow.as);
+  const who = markOf(pkg, login.env, flow.as);
   // An app that also opens for guests has no `signedOut` screen to tell by: it signs in every time.
   if (!login.signedOut || device.shell(`cat ${SIGNED_IN} 2>/dev/null; true`).trim() !== who) {
     if (!isEmulator(serial)) throw new Error(`${serial} is a real phone: its session may be its owner's, so this tool signs in only on emulators`);
@@ -195,7 +200,7 @@ const signIn = (device, serial, config, flow) => {
     if (device.findAny([login.signedOut, flow.open[0].waitFor], 60) !== login.signedOut) return;
   }
   const values = Object.entries({ APP_ID: pkg, ...login.env, ...flow.as }).flatMap(([key, value]) => ['-e', `${key}=${value}`]);
-  const played = spawnSync(MAESTRO, ['--device', serial, 'test', ...values, path.join(repoRoot(), login.flow)], { encoding: 'utf8' });
+  const played = spawn(MAESTRO, ['--device', serial, 'test', ...values, path.join(repoRoot(), login.flow)], { encoding: 'utf8' });
   if (played.status !== 0) throw new Error(`Sign-in failed:\n${(played.stdout || '').slice(-1500)}${played.stderr || played.error || ''}`);
   device.shell(`echo ${who} > ${SIGNED_IN}`);
 };
@@ -258,4 +263,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { centreOf, parseArgs };
+module.exports = { centreOf, createDevice, install, parseArgs, pidOf, signIn };
