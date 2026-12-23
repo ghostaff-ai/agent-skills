@@ -58,7 +58,8 @@ def judge(tp, steps):
         start, end = int(step.pop('start') * 1e9), int(step.pop('end') * 1e9)
         drawn = [dur for ts, dur in frames if start <= ts < end]
         if not drawn and not running_ms(tp, js, start, end):
-            raise SystemExit(f"{step['name']}: the app did nothing at all, so it was not recorded; zeros would read as smooth")
+            raise SystemExit(f"{step['name']}: the app did nothing at all, so it was not recorded; zeros would read as smooth. "
+                             'If it is idle by design there is nothing to measure: take the step out of the flow')
         late = [dur for dur in drawn if dur > SLOT_NS]
         out.append({
             **step,
