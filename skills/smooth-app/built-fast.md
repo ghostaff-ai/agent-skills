@@ -31,11 +31,16 @@ help, adds its line here (SKILL.md §7), and keeps the page this short.
   others one by one with no pause: opening's longest freeze went from 0.17 to 0.10 s.
 - **A pager goes to the page that was tapped even if a touch stops it on the way.** A fling 50 ms
   after the tap left the chip on one page over the rows of another, 4 tries of 16.
+- **A list of cards with photos sets `windowSize`.** The default keeps ten screens each way,
+  so a feed of 50 kept every card and its photo: 528 MB after scrolling, 629 views. Two screens
+  each way (`windowSize={5}`): 423 MB and 341, same pixels, no blank stretch on film.
 
 ## Images
 
-- **Ask for an image at the size it is drawn.** 1600 px photos in a feed added 260 MB; oversized
-  images once put 530 MB through a 124 MB cache, and the stutter was that, not the animation. An
+- **Ask for an image at the size it is drawn.** Oversized images once put 530 MB through a
+  124 MB cache, and the stutter was that, not the animation. It saves the download and the cache,
+  not what the app holds: with `expo-image` on Android a feed asking for 1080 px copies held
+  what it held with 1600 px files (445 MB, 593 MB by the last tab). An
   `<Svg>` as big as the screen is a 9 MB bitmap: crop it to what it draws.
 - **An image's link stays the same while it is the same image.** A new signed link per showing is
   a new address to every cache: scrolling back past 8 photos downloaded 3.5 MB again, then nothing.
