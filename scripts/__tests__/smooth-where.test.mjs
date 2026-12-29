@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { envFor, main, parse, reader } = createRequire(import.meta.url)('../smooth/where.js');
+const { envFor, main, parse, reader, stepsReader } = createRequire(import.meta.url)('../smooth/where.js');
 const { tableOf, versusOf } = reader();
 
 const row = (screen, contentP90, over = {}) => ({
@@ -82,4 +82,25 @@ test('the repo\'s command runs at its root with the days and versions, and its r
   assert.equal(whereIn(config, ['--days', '5'], rows).given[0][2].env.SMOOTH_DAYS, '5', 'what is typed wins over the config');
   assert.throws(() => whereIn(config, [], 'Waiting on bqjob…'), /did not print JSON/);
   assert.throws(() => whereIn(config, ['--before', '1.0', '--after', '1.1'], rows), /marks each row's `side`/);
+});
+
+test('an app that counts its waits in steps gets shares of its openings, the most slow waits first', () => {
+  const rows = [
+    { screen: 'quick', openings: 200, people: 30, waited: 10, slow: 0, left: 0 },
+    { screen: 'chat', openings: 132, people: 25, waited: 60, slow: 13, left: 2 },
+    { screen: 'often', openings: 400, people: 40, waited: 90, slow: 0 },
+    { screen: 'lonely', openings: 9, people: 1, waited: 9, slow: 9, left: 0 },
+  ];
+  const text = stepsReader(20, 'over a second').tableOf(rows);
+  assert.deepEqual(screens(text).slice(0, 3), ['chat', 'often', 'quick']);
+  assert.match(text, /chat +132 +25 +60 \(45%\) +13 \(10%\) +2/);
+  assert.match(text, /slow: over a second/);
+  assert.doesNotMatch(text, /lonely/);
+  const versus = stepsReader(20).versusOf([{ ...rows[1], side: 'before' }, { ...rows[1], side: 'after', waited: 20, slow: 1 }]);
+  assert.match(versus, /chat +25→25 +132→132 +60 \(45%\)→20 \(15%\) +13 \(10%\)→1 \(1%\)/);
+
+  const config = { where: { command: 'node waits.js', minPeople: 2, slow: 'over a second' } };
+  const { printed } = whereIn(config, [], JSON.stringify(rows));
+  assert.match(printed, /chat +132 +25 +60 \(45%\)/, 'rows that say `waited` are read as steps');
+  assert.doesNotMatch(printed, /content p50/);
 });
