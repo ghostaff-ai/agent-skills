@@ -1,20 +1,42 @@
 /**
- * .agents/smooth.config.json of the repo the command runs in: its app, how to
- * sign in, and the flows. The format is in skills/smooth-app/SKILL.md.
+ * What the smooth-app tools play, in the repo the command runs in:
+ * .agents/smooth.config.json (its app, how to sign in, its commands) and its
+ * flows, each either under `flows` there or a file of its own in .agents/smooth/,
+ * so two passes never edit the same one. The format is in README.md, «Smoothness passes».
  */
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
 const CONFIG = '.agents/smooth.config.json';
-const ACTIONS = ['launch', 'tap', 'link', 'key', 'scroll'];
+const FLOWS = '.agents/smooth';
+const ACTIONS = ['launch', 'tap', 'link', 'key', 'scroll', 'swipe'];
 
 /** From the working directory, never from this file: consumers run it through a symlink into a copy. */
 const repoRoot = (cwd = process.cwd()) =>
   execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
 
+const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+/** The flows written in the config and the ones with a file of their own, and the names that are in both. */
+const flowsOf = (config, root) => {
+  const dir = path.join(root, FLOWS);
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((file) => file.endsWith('.json')).sort() : [];
+  const own = Object.fromEntries(files.map((file) => [path.basename(file, '.json'), read(path.join(dir, file))]));
+  const twice = Object.keys(own).filter((name) => name in (config.flows || {}));
+  return { flows: { ...config.flows, ...own }, twice };
+};
+
+const actionProblem = (action) => {
+  const kinds = Object.keys(action || {});
+  if (kinds.length !== 1 || !ACTIONS.includes(kinds[0])) return `one of ${ACTIONS.join(', ')}`;
+  if (kinds[0] === 'scroll' && !(Number.isInteger(action.scroll) && action.scroll !== 0)) return 'scroll: how many times, negative to go up';
+  if (kinds[0] === 'swipe' && !(action.swipe?.on && action.swipe?.times > 0)) return 'swipe: { "on": a testID, "times": n }';
+  return null;
+};
+
 /** Everything that would make a flow impossible to play, in words; empty when it is fine. */
-const problemsOf = (config, root) => {
+const problemsOf = (config, root, twice = []) => {
   const problems = [];
   const need = (ok, text) => ok || problems.push(text);
   need(/^[\w.]+$/.test(config.package || ''), 'package: the Android package of the build to measure');
@@ -23,6 +45,10 @@ const problemsOf = (config, root) => {
   if (config.login) {
     need(config.login.flow && fs.existsSync(path.join(root, config.login.flow)), `login.flow: ${config.login.flow} does not exist`);
   }
+  need(!config.ready || config.ready.match, 'ready.match: the text of the log line a screen writes when it has its content');
+  need(!config.where || config.where.command, 'where.command: what prints, as JSON, how long each screen made people wait');
+  need(!config.ios || config.ios.install, 'ios.install: what puts the app, with this checkout\'s JavaScript, on a Simulator');
+  twice.forEach((name) => problems.push(`${name}: in the config's flows and in ${FLOWS}/${name}.json, keep one`));
   const flows = Object.entries(config.flows || {});
   need(flows.length > 0, 'flows: none');
   for (const [name, flow] of flows) {
@@ -33,9 +59,9 @@ const problemsOf = (config, root) => {
     need(steps.length > 0, `${name}: no steps`);
     need(new Set(steps.map((step) => step.name)).size === steps.length, `${name}: two steps share a name`);
     for (const step of steps) {
-      const kinds = Object.keys(step.do || {});
       need(/^[a-z0-9-]+$/.test(step.name || ''), `${name}/${step.name}: a step's name is lowercase letters, digits and dashes`);
-      need(kinds.length === 1 && ACTIONS.includes(kinds[0]), `${name}/${step.name}: one of ${ACTIONS.join(', ')}`);
+      const problem = actionProblem(step.do);
+      need(!problem, `${name}/${step.name}: ${problem}`);
       need(step.seconds > 0, `${name}/${step.name}: seconds to record`);
     }
     for (const file of flow.code || []) need(fs.existsSync(path.join(root, file)), `${name}: ${file} does not exist`);
@@ -44,8 +70,10 @@ const problemsOf = (config, root) => {
 };
 
 const loadConfig = (root = repoRoot()) => {
-  const config = JSON.parse(fs.readFileSync(path.join(root, CONFIG), 'utf8'));
-  const problems = problemsOf(config, root);
+  const written = read(path.join(root, CONFIG));
+  const { flows, twice } = flowsOf(written, root);
+  const config = { ...written, flows };
+  const problems = problemsOf(config, root, twice);
   if (problems.length) throw new Error(`${CONFIG}:\n${problems.map((problem) => `  - ${problem}`).join('\n')}`);
   return config;
 };

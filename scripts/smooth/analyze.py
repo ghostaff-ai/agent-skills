@@ -4,10 +4,15 @@ analyze.py <trace> < steps.json   (steps: name, pid of the app at its end, start
 analyze.py why <trace> <step> < steps.json   what the app's threads did in between, longest first,
     then the longest frame taken apart and when the JavaScript was busy
 
-Per step: lateFrames, frames that took over a 60 Hz slot on the main or the render
-thread; worstMs, the longest one; frozenMs, all the time past the slot added up;
+Per step: lateFrames, frames whose own work took over a 60 Hz slot on the main or the
+render thread; worstMs, the longest one; frozenMs, all the time past the slot added up;
+screenWaitMs, how long those frames waited for the screen to hand back a buffer, which
+is not in the other three: on an emulator it comes and goes with the same build, on a
+phone a lot of it means too much is drawn;
 jsMs, processor time of the JavaScript thread, which freezes nothing by itself but
-is what a tap waits behind.
+is what a tap waits behind;
+waitMs, what the person waited: from the tap until the first frame drawn once the
+screen said it had its content. null when the step opened no screen that says so.
 """
 import json
 import sys
@@ -34,9 +39,18 @@ def app_threads(tp, steps):
 
 def slices(tp, utids, like):
     ids = ','.join(map(str, utids))
-    return [(r.ts, r.dur) for r in tp.query(f"""
-        select s.ts, s.dur from slice s join thread_track tt on s.track_id = tt.id
+    return [(r.ts, r.dur, r.utid) for r in tp.query(f"""
+        select s.ts, s.dur, tt.utid from slice s join thread_track tt on s.track_id = tt.id
         where tt.utid in ({ids}) and s.name like '{like}' and s.dur > 0""")]
+
+
+def own_work(frames, waits):
+    """Each frame as (start, its own work, its wait for a buffer)."""
+    out = []
+    for ts, dur, utid in frames:
+        waited = sum(wait for at, wait, thread in waits if thread == utid and ts <= at < ts + dur)
+        out.append((ts, dur - waited, waited))
+    return out
 
 
 def running_ms(tp, utids, start, end):
@@ -47,25 +61,42 @@ def running_ms(tp, utids, start, end):
     return row.ns / 1e6
 
 
+def wait_ms(tp, main, render, start, end, ready_at):
+    """The content's first frame: the first the main thread began after it was ready, once the render thread drew it."""
+    if ready_at is None:
+        return None
+    ready = int(ready_at * 1e9)
+    begun = min((ts for ts, _, _ in slices(tp, main, 'Choreographer#doFrame%') if ready <= ts < end), default=None)
+    if begun is None:
+        return None
+    shown = min((ts + dur for ts, dur, _ in slices(tp, render, 'DrawFrame%') if ts >= begun), default=None)
+    return None if shown is None else round((shown - start) / 1e6)
+
+
 def judge(tp, steps):
     main, render, js = app_threads(tp, steps)
     frames = slices(tp, main, 'Choreographer#doFrame%') + slices(tp, render, 'DrawFrame%')
     if not frames:
         raise SystemExit('No frames in the trace: was the screen on?')
+    # `postAndWait` is the main thread waiting for the render thread, whose own frame says what it did.
+    waits = slices(tp, render, 'dequeueBuffer') + slices(tp, main, 'postAndWait')
     out = []
     for step in steps:
         step = {key: value for key, value in step.items() if key != 'pid'}
         start, end = int(step.pop('start') * 1e9), int(step.pop('end') * 1e9)
-        drawn = [dur for ts, dur in frames if start <= ts < end]
+        ready_at = step.pop('readyAt', None)
+        drawn = own_work([frame for frame in frames if start <= frame[0] < end], waits)
         if not drawn and not running_ms(tp, js, start, end):
             raise SystemExit(f"{step['name']}: the app did nothing at all, so it was not recorded; zeros would read as smooth. "
                              'If it is idle by design there is nothing to measure: take the step out of the flow')
-        late = [dur for dur in drawn if dur > SLOT_NS]
+        late = [work for _, work, _ in drawn if work > SLOT_NS]
         out.append({
             **step,
+            'waitMs': wait_ms(tp, main, render, start, end, ready_at),
             'lateFrames': len(late),
             'worstMs': round(max(late, default=0) / 1e6),
             'frozenMs': round(sum(dur - SLOT_NS for dur in late) / 1e6),
+            'screenWaitMs': round(sum(wait for _, work, wait in drawn if work + wait > SLOT_NS) / 1e6),
             'jsMs': round(running_ms(tp, js, start, end)),
         })
     return out

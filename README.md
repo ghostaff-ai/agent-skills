@@ -273,16 +273,18 @@ ln -s ../_shared/skills/harvest .agents/skills/harvest
 
 ### Smoothness passes
 
-`smooth-app` needs `adb`, `uvx` and [Maestro](https://maestro.dev) (for the sign-in) on the
-machine, and a way to build a release APK that carries test data:
+`smooth-app` needs `adb`, `uvx`, `ffmpeg` (for `film`) and [Maestro](https://maestro.dev) (for
+the sign-in) on the machine, a way to build a release APK that carries test data, and an
+emulator image without Google Play (the tools need `su` on it):
 
 ```sh
 ln -s ../_shared/skills/smooth-app .agents/skills/smooth-app
 ln -s ../.agents/_shared/scripts/smooth scripts/smooth
 ```
 
-Add to `package.json`: `"smooth:claim": "node scripts/smooth/claim.js"` and
-`"smooth:measure": "node scripts/smooth/measure.js"`. Then `.agents/smooth.config.json`:
+Add to `package.json`: `"smooth:claim": "node scripts/smooth/claim.js"`,
+`"smooth:measure": "node scripts/smooth/measure.js"`, `"smooth:turn": "node scripts/smooth/turn.js"`
+and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.config.json`:
 
 ```json
 {
@@ -291,6 +293,8 @@ Add to `package.json`: `"smooth:claim": "node scripts/smooth/claim.js"` and
   "pages": "docs/ops/smoothness",
   "reversePorts": [54321],
   "login": { "flow": ".maestro/login.yaml", "signedOut": "signin-email", "env": { "SERVER": "http://127.0.0.1" } },
+  "ready": { "match": "\"event\":\"screen.ready\"" },
+  "where": { "command": "node scripts/screen-waits.js" },
   "flows": {
     "home": {
       "what": "Open the app and go down Home",
@@ -307,17 +311,57 @@ Add to `package.json`: `"smooth:claim": "node scripts/smooth/claim.js"` and
 }
 ```
 
+- **Flows** live under `flows`, or each in a file of its own, `.agents/smooth/<flow>.json`
+  (the same object), so two passes never edit one file. Either or both; a name only once.
+  A step does one of `launch`, `tap` (a testID), `link`, `key`, `scroll` (n times; negative
+  goes up) or `swipe` (`{ "on": testID, "times": n }`, sideways along a rail).
+  `"neverRests": true` on a flow whose screen always has something moving.
 - `login.env` and the flow's `as` reach the Maestro flow as variables, with `APP_ID`.
   Never put a secret there. An app with no sign-in leaves `login` out.
 - `login.signedOut` is a testID only the sign-in screen shows; with it a session is kept
   between measurements. Leave it out if the app also opens for guests, or if its test
   server starts empty each time: it then signs in on every run.
-- `commands.measure` replaces `pnpm smooth:measure run` where a test server has to run beside
-  it (Firebase emulators started around the command, a lock on a shared database).
+- `commands.server` goes in front of `pnpm smooth:measure run`, `noise` and `film` where a
+  test server has to run beside them (Firebase emulators started around the command, a lock
+  on a shared database): a command that runs the one it is handed and passes its arguments
+  on. Where starting that server is heavy work, start it with `pnpm smooth:turn measure --`
+  in front, so it waits for its turn too. (`commands.measure`, from before `noise` existed,
+  stands for `pnpm smooth:measure run` with the server around it; it still works for `run`.)
+- `commands.buildJs` (optional) makes a build that differs from another only in its
+  JavaScript, in under a minute: it takes the APK to write and the one to start from. The
+  repo writes it, because the bundler's command is its own: bundle the JavaScript as the
+  release build does, put it in a copy of the base APK as `assets/index.android.bundle`
+  (stored, not compressed), `zipalign`, and sign with the key the base was signed with. It
+  must refuse a base whose dependencies, native config or images differ from the checkout's.
+- `ready` (optional) is how «wait ms» is measured: `match` is a piece of the line the app
+  writes to its log when a screen has its content (`tag` is the log tag, `ReactNativeJS`
+  when left out, which is where `console.log` goes). The build under test has to write it;
+  without `ready` the column stays empty.
+- `where` (optional) is what `pnpm smooth:where` reads: `command` runs from the repo's root
+  with `SMOOTH_DAYS` and, for two versions, `SMOOTH_BEFORE` and `SMOOTH_AFTER` in its
+  environment, and prints a JSON list of
+  `{ "screen", "side", "openings", "people", "content_p50", "content_p90", "tap_people", "tap_p50", "tap_p90" }`:
+  milliseconds from the screen being on (`content_*`) and from the tap (`tap_*`, with how
+  many people sent it) until its content showed; `side` is `"before"` or `"after"` when two
+  versions were asked for. Leave out the clock the app does not record. Production only,
+  read-only. `minPeople` (20) hides screens too few people opened; `days` (21) is the window.
+  A repo without `where` gets told so, with exit 2.
+- `ios` (optional) is for an iOS Simulator: `install` runs from the repo's root with
+  `SMOOTH_APP` (the folder holding the `.app`), `SMOOTH_UDID` and `SMOOTH_JS` (a folder of
+  bundled JavaScript) and leaves that app, with that JavaScript, installed; `package` is the
+  app's bundle id where it differs from `package`. `commands.iosBuild` and `commands.iosBundle`
+  are what an agent types for the native build and for one checkout's JavaScript.
+- `film` (optional): `top` and `bottom`, as parts of the screen's height, between which a
+  page with nothing drawn counts as blank (0.28 and 0.87: under a header, over a tab bar).
 - `reversePorts` are the computer's ports the app reaches as its own `localhost`.
 - A claim is a push of `refs/claims/smooth/*`: a `pre-push` hook that runs checks should skip
   a push that carries nothing else.
 - `pnpm smooth:measure check` says what is missing. Run it in the repo's CI.
+- Measurements wait for their turn in one queue per computer and person
+  (`$TMPDIR/smooth-turns-<uid>`), shared by every repo that uses these tools.
+
+A measurement is five plays a side, and `compare` refuses fewer unless asked with
+`--runs 3` (results from before 2026-12-29 have three).
 
 ### Adding the orchestration layer
 

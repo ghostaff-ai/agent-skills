@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const MEASURE = require.resolve('../smooth/measure.js');
-const { createDevice, install, pidOf, signIn } = require(MEASURE);
+const { createDevice, inBatches, install, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn } = require(MEASURE);
 
 const PKG = 'com.example.app';
 const EMULATOR = 'emulator-5554';
@@ -20,11 +20,12 @@ const ana = { as: { EMAIL: 'ana@example.com' }, open: [{ waitFor: 'home' }] };
 const luis = { ...ana, as: { EMAIL: 'luis@example.com' } };
 
 /** A device that keeps the mark `signIn` leaves on it, showing `shows` once the app opens. */
-const fakeDevice = (shows = 'home') => {
+const fakeDevice = (shows = 'home', { prompt = false } = {}) => {
   const calls = [];
   let mark = '';
   return {
     calls,
+    acceptLocationPrompt: () => prompt,
     adb: (args) => { calls.push(args.join(' ')); return ''; },
     shell: (command) => {
       calls.push(command);
@@ -37,8 +38,13 @@ const fakeDevice = (shows = 'home') => {
 /** Signs in and returns what Maestro was given, or null when it was not called. */
 const signInWith = (device, { serial = EMULATOR, login, flow = ana, status = 0 } = {}) => {
   let played = null;
+  let asked = 0;
   device.calls.length = 0;
-  signIn(device, serial, config(login), flow, (_, args) => { played = args; return { status, stdout: 'no such button' }; });
+  signIn(device, serial, config(login), flow, (_, args) => {
+    played = args;
+    asked += 1;
+    return { status: typeof status === 'function' ? status(asked) : status, stdout: 'no such button' };
+  });
   return played;
 };
 const cleared = (device) => device.calls.includes(`pm clear ${PKG}`);
@@ -121,6 +127,175 @@ test('only another signing key, and only on an emulator, uninstalls the app', ()
   assert.deepEqual(installing(EMULATOR, 'INSTALL_FAILED_INSUFFICIENT_STORAGE'), { calls: ['install'], failed: true });
 });
 
+test('a sign-in the location prompt covered is done again, once', () => {
+  const marked = (status) => {
+    const device = fakeDevice('home', { prompt: true });
+    signInWith(device, { status });
+    return device.calls.some((call) => call.startsWith('echo '));
+  };
+  assert.ok(marked((time) => (time === 1 ? 1 : 0)));
+  assert.throws(() => marked(1), /no such button/);
+});
+
+test('the location prompt is accepted only when it is up', () => {
+  const taps = [];
+  const deviceShowing = (xml) => createDevice(EMULATOR, PKG, (_, args) => {
+    const command = args.at(-1);
+    if (command === 'wm size') return 'Physical size: 1000x2000\n';
+    if (command.startsWith('input tap')) taps.push(command);
+    return command.startsWith('cat ') ? xml : '';
+  });
+  assert.equal(deviceShowing('<node text="Sign in" bounds="[0,0][10,10]" />').acceptLocationPrompt(), false);
+  assert.deepEqual(taps, []);
+  assert.equal(deviceShowing('<node text="Turn on" bounds="[100,200][300,260]" />').acceptLocationPrompt(), true);
+  assert.deepEqual(taps, ['input tap 200 230']);
+});
+
+test('an install says whether the app\'s data went with it', () => {
+  const adb = (fails) => (args) => { if (fails && args[1] === '-r') throw Object.assign(new Error('adb'), { stdout: '', stderr: 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' }); };
+  assert.equal(install({ adb: adb(false) }, EMULATOR, PKG, 'a.apk'), false);
+  assert.equal(install({ adb: adb(true) }, EMULATOR, PKG, 'a.apk'), true);
+});
+
+// ----- two builds in turns -----
+
+test('the plays go before, after, before, after, one speed and then the other', () => {
+  const order = playsOf(['fast', 'slow'], 2, ['before', 'after']).map(({ speed, side, play }) => `${side} ${speed}-${play}`);
+  assert.deepEqual(order, ['before fast-1', 'after fast-1', 'before fast-2', 'after fast-2', 'before slow-1', 'after slow-1', 'before slow-2', 'after slow-2']);
+  assert.equal(playsOf(['fast'], 5, ['only']).length, 5);
+});
+
+test('the recordings are read a few at a time, and come back in the order they were played', async () => {
+  let reading = 0;
+  let most = 0;
+  const read = async (n) => {
+    most = Math.max(most, (reading += 1));
+    await new Promise((resolve) => setTimeout(resolve, 5 - n));
+    reading -= 1;
+    return n * 10;
+  };
+  assert.deepEqual(await inBatches([1, 2, 3, 4, 5], 2, read), [10, 20, 30, 40, 50]);
+  assert.equal(most, 2);
+});
+
+test('one build goes where it was asked, two go to before and after, and half a pair is refused', () => {
+  assert.deepEqual(sidesOf({ apk: 'a.apk', out: 'dir' }, false), [{ name: null, build: 'a.apk', out: 'dir' }]);
+  assert.deepEqual(sidesOf({ before: 'a.apk', after: 'b.apk', out: 'dir' }, false).map(({ name, build, out }) => [name, build, out]), [['before', 'a.apk', 'dir/before'], ['after', 'b.apk', 'dir/after']]);
+  assert.deepEqual(sidesOf({ app: 'app', before: 'js-a', after: 'js-b', out: 'dir' }, true).map(({ build }) => build), ['js-a', 'js-b']);
+  assert.deepEqual(sidesOf({ app: 'app', js: 'js-a', out: 'dir' }, true)[0].build, 'js-a');
+  assert.throws(() => sidesOf({ before: 'a.apk', out: 'dir' }, false), /go together/);
+  assert.throws(() => sidesOf({ apk: 'c.apk', before: 'a.apk', after: 'b.apk', out: 'dir' }, false), /leave --apk out/);
+  assert.deepEqual(sidesOf({ out: 'dir' }, false), []);
+});
+
+/** An Android session whose tools only write down what they were asked. */
+const session = ({ flow = ana, wipes = [], release = () => true } = {}) => {
+  const calls = [];
+  const tools = {
+    isRelease: release,
+    createDevice: () => { calls.push('reader'); return {}; },
+    install: (_, __, ___, apk) => { calls.push(`install ${apk}`); return wipes.includes(apk); },
+    signIn: () => calls.push('sign in'),
+    rehearse: () => calls.push('rehearse'),
+  };
+  return { calls, ...prepareAndroid({ serial: EMULATOR, config: config(), flow }, tools) };
+};
+
+test('in turns each build is installed again for its play, and signed in once: an install over another keeps the session', () => {
+  const { calls, use } = session();
+  ['a.apk', 'b.apk', 'a.apk', 'b.apk'].forEach((apk) => use(apk, true));
+  assert.deepEqual(calls, ['reader', 'install a.apk', 'sign in', 'reader', 'install b.apk', 'install a.apk', 'install b.apk']);
+});
+
+test('one build alone is installed once, and against itself once per play', () => {
+  const alone = session();
+  ['a.apk', 'a.apk', 'a.apk'].forEach((apk) => alone.use(apk, false));
+  assert.deepEqual(alone.calls, ['reader', 'install a.apk', 'sign in']);
+  const itself = session();
+  ['a.apk', 'a.apk'].forEach((apk) => itself.use(apk, true));
+  assert.deepEqual(itself.calls, ['reader', 'install a.apk', 'sign in', 'install a.apk']);
+});
+
+test('a build signed with another key took the session with it, so it signs in again', () => {
+  const { calls, use } = session({ wipes: ['b.apk'] });
+  ['a.apk', 'b.apk', 'a.apk'].forEach((apk) => use(apk, true));
+  assert.deepEqual(calls.filter((call) => call === 'sign in').length, 2);
+});
+
+test('a screen that never rests is learnt once per build, and a dev client is refused before anything is installed', () => {
+  const { calls, use } = session({ flow: { ...ana, neverRests: true } });
+  ['a.apk', 'b.apk', 'a.apk'].forEach((apk) => use(apk, true));
+  assert.equal(calls.filter((call) => call === 'rehearse').length, 2);
+  const dev = session({ release: () => false });
+  assert.throws(() => dev.use('dev.apk'), /dev client/);
+  assert.deepEqual(dev.calls, []);
+});
+
+// ----- one play -----
+
+test('a step is ready when the last screen it opened said so, inside the step, in the words the config gives', () => {
+  const line = (time, event) => `     ${time}  4242  4300 I ReactNativeJS: [PERF] {"event":"screen.${event}","duration_ms":3}`;
+  const log = ['--------- beginning of main', line('9.900', 'ready'), line('10.200', 'rendered'), line('10.400', 'ready'), line('10.900', 'ready'), line('13.000', 'ready')].join('\n');
+  assert.equal(readyAt(log, '"event":"screen.ready"', 10, 12), 10.9);
+  assert.equal(readyAt(log, '"event":"screen.ready"', 11, 12), null);
+  assert.equal(readyAt(log, 'screen.shown', 10, 12), null);
+});
+
+/** An app that is up and says it is ready at 10.5, on a device whose clock reads 10 and then 12. */
+const playing = (serial, { su = true, speed = 'fast', ready = { match: 'screen.ready' } } = {}) => {
+  const calls = [];
+  const clock = ['10.00 1', '12.00 1'];
+  const out = mkdtempSync(path.join(os.tmpdir(), 'smooth-steps-'));
+  const device = {
+    serial,
+    prepare: () => 'input tap 1 1',
+    adb: () => '',
+    shell: (command) => {
+      calls.push(command);
+      if (command.startsWith('cat /proc/uptime')) return clock.shift();
+      if (command.startsWith('pidof')) return '4242\n';
+      if (command.includes('top-app')) return '12\n';
+      if (command.startsWith('su 0')) return su ? 'asked\n' : 'su: not found\n';
+      if (command.startsWith('logcat -d')) return '  10.500  4242  4300 I ReactNativeJS: [PERF] {"event":"screen.ready"}';
+      return command.startsWith('dumpsys') ? 'TOTAL PSS: 2048  Java Heap: 1024  Views: 7' : '';
+    },
+  };
+  recordSteps(device, { package: PKG, ready }, { steps: [{ name: 'open', do: { tap: 'x' }, seconds: 0 }] }, out, speed);
+  const steps = JSON.parse(readFileSync(path.join(out, 'steps.json'), 'utf8'));
+  rmSync(out, { recursive: true });
+  return { calls, steps };
+};
+
+test('a step is written down with when its screen was ready, from a log that holds only this play', () => {
+  const { calls, steps } = playing(EMULATOR);
+  assert.deepEqual(steps, [{ name: 'open', pid: 4242, start: 10, end: 12, memoryMb: 2, javaMb: 1, views: 7, readyAt: 10.5 }]);
+  const at = (start) => calls.findIndex((call) => call.startsWith(start));
+  assert.ok(at('logcat -c') >= 0 && at('logcat -c') < at('cat /proc/uptime'));
+  assert.match(calls[at('logcat -d')], /-v monotonic -s ReactNativeJS:I/, 'the clock the steps are timed with');
+  assert.match(playing(EMULATOR, { ready: { match: 'screen.ready', tag: 'MyApp' } }).calls.find((call) => call.startsWith('logcat -d')), /-s MyApp:I/);
+});
+
+test('an app that says nothing about its screens has no wait, and its log is left alone', () => {
+  const { calls, steps } = playing(EMULATOR, { ready: null });
+  assert.equal(steps[0].readyAt, null);
+  assert.ok(!calls.some((call) => call.startsWith('logcat')));
+});
+
+test('only the slow play slows the phone, before the step\'s clock starts', () => {
+  const slowed = ({ calls }) => calls.findIndex((call) => call.includes('top-app'));
+  assert.equal(slowed(playing(EMULATOR)), -1);
+  const slow = playing(EMULATOR, { speed: 'slow' });
+  assert.ok(slowed(slow) >= 0 && slowed(slow) < slow.calls.findIndex((call) => call.startsWith('cat /proc/uptime')));
+});
+
+test('memory is read after a clean-up on an emulator, and a real phone is never sent a signal', () => {
+  const { calls } = playing(EMULATOR);
+  const cleaned = calls.findIndex((call) => call.startsWith(`su 0 kill -10 $(pidof ${PKG})`));
+  assert.ok(cleaned >= 0 && cleaned < calls.findIndex((call) => call.startsWith('dumpsys meminfo')));
+  assert.ok(!playing(PHONE).calls.some((call) => /kill/.test(call)));
+  assert.throws(() => playing(EMULATOR, { su: false }), /memory clean-up/);
+});
+
 test('each action becomes its command, and launch opens the app from closed', () => {
   const xml = '<node resource-id="tab" bounds="[100,200][300,260]" />';
   const { prepare } = createDevice(EMULATOR, PKG, (_, args) => {
@@ -133,6 +308,8 @@ test('each action becomes its command, and launch opens the app from closed', ()
   assert.equal(prepare({ key: 'KEYCODE_HOME' }), 'input keyevent KEYCODE_HOME');
   assert.match(prepare({ link: 'app://x' }), new RegExp(`-d 'app://x' ${PKG}`));
   assert.equal(prepare({ scroll: 2 }).match(/input swipe 500 1500 500 600/g).length, 2);
+  assert.equal(prepare({ scroll: -2 }).match(/input swipe 500 600 500 1500/g).length, 2, 'negative goes up');
+  assert.equal(prepare({ swipe: { on: 'tab', times: 3 } }).match(/input swipe 850 230 150 230/g).length, 3);
   assert.throws(() => prepare({ fly: 1 }), /Unknown action/);
 });
 
@@ -141,7 +318,32 @@ test('an app that is gone at the end of a step stops the run and names the step'
   assert.throws(() => pidOf({ shell: () => '\n' }, PKG, 'open'), /open: .*not running/);
 });
 
-test('why hands the analyser the step and its recording, and refuses a step that is not there', (t) => {
+test('a testID that never shows says why: a hang, or a screen that never rests', () => {
+  const deviceWhere = (dump) => createDevice(EMULATOR, PKG, (_, args) => {
+    const command = args.at(-1);
+    if (command === 'wm size') return 'Physical size: 1000x2000\n';
+    if (command.includes('uiautomator')) return dump;
+    return command.startsWith('top ') ? ' 1 main\n\n\n 100 mqt_v_js\n' : '';
+  });
+  assert.throws(() => deviceWhere('dumped').findAny(['tab'], 0), /tab appeared[^]*busiest threads[^]*100 mqt_v_js/);
+  assert.throws(() => deviceWhere('ERROR: could not get idle state.').findAny(['tab'], 0), /never stops moving/);
+});
+
+test('on a screen that never rests a tap goes where it was seen with the animations off, and nowhere else', () => {
+  let moving = false;
+  const device = createDevice(EMULATOR, PKG, (_, args) => {
+    const command = args.at(-1);
+    if (command === 'wm size') return 'Physical size: 1000x2000\n';
+    if (command.includes('uiautomator')) return moving ? 'ERROR: could not get idle state.' : 'dumped';
+    return command.startsWith('cat ') ? '<node resource-id="tab" bounds="[100,200][300,260]" />' : '';
+  });
+  device.prepare({ tap: 'tab' }, 'open');
+  moving = true;
+  assert.equal(device.prepare({ tap: 'tab' }, 'open'), 'input tap 200 230');
+  assert.throws(() => device.prepare({ tap: 'tab' }, 'back', 0), /never stops moving[^]*neverRests/);
+});
+
+test('why reads an Android recording with its analyser and a Simulator\'s with its own, and refuses a step that is not there', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'smooth-why-'));
   t.after(() => rmSync(dir, { recursive: true }));
   mkdirSync(path.join(dir, 'bin'));
@@ -151,10 +353,35 @@ test('why hands the analyser the step and its recording, and refuses a step that
   const why = (step) => spawnSync(process.execPath, [MEASURE, 'why', dir, step], {
     encoding: 'utf8', env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}` },
   });
+  assert.match(why('opne').stderr, /No step "opne" in /, 'no Android trace: the Simulator reader answers');
+  writeFileSync(path.join(dir, 'trace.pftrace'), '');
   assert.equal(why('open').status, 0);
   assert.ok(readFileSync(path.join(dir, 'args'), 'utf8').trim().endsWith(`why ${dir}/trace.pftrace open`));
   assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'stdin'), 'utf8')), steps);
   const refused = why('opne');
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /No step "opne": open/);
+});
+
+test('compare reads the noise check kept beside the two, wants five plays, and takes three only by name', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'smooth-compare-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const result = (name, lateFrames) => {
+    mkdirSync(path.join(dir, name), { recursive: true });
+    writeFileSync(path.join(dir, name, 'result.json'), JSON.stringify({ flow: 'f', device: 'd', sitting: 'one', loads: lateFrames.map(() => 0.1), steps: [{ name: 's', lateFrames }] }));
+    return path.join(dir, name);
+  };
+  const compare = (...args) => spawnSync(process.execPath, [MEASURE, 'compare', ...args], { encoding: 'utf8' });
+  const [before, after] = [result('before', [40, 44, 50, 41, 47]), result('after', [1, 2, 1, 2, 1])];
+  assert.match(compare(before, after).stdout, /s +44→1 \+[^]*No noise check beside these/);
+  mkdirSync(path.join(dir, 'noise'));
+  writeFileSync(path.join(dir, 'noise/noise.json'), JSON.stringify({ flow: 'f', device: 'd', loud: ['lateFrames'], gaps: {} }));
+  assert.match(compare(before, after).stdout, /s +44→1 \?[^]*late frames not judged/);
+  assert.match(compare(before, after, '--noise', path.join(dir, 'nowhere')).stderr, /No noise check in /);
+  const [inTurns, itsAfter] = [result('fix-1/before', [40, 44, 50, 41, 47]), result('fix-1/after', [1, 2, 1, 2, 1])];
+  assert.match(compare(inTurns, itsAfter).stdout, /late frames not judged/, 'the check beside the folder of a pair');
+  rmSync(path.join(dir, 'noise'), { recursive: true });
+  const [old, older] = [result('old/before', [40, 44, 50]), result('old/after', [1, 2, 1])];
+  assert.match(compare(old, older).stderr, /Fewer than 5 plays[^]*--runs 3/);
+  assert.match(compare(old, older, '--runs', '3').stdout, /s +44→1 \+[^]*one time in ten/);
 });

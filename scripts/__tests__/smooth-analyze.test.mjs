@@ -58,7 +58,7 @@ const analyze = (rows, input, ...args) =>
 
 test('only the app is judged, found by its pid, and only inside the step', () => {
   const { stdout, stderr } = analyze(recording(), steps, 'trace');
-  assert.deepEqual(JSON.parse(stdout || `"${stderr}"`), [{ name: 'open', views: 9, lateFrames: 1, worstMs: 117, frozenMs: 100, jsMs: 100 }]);
+  assert.deepEqual(JSON.parse(stdout || `"${stderr}"`), [{ name: 'open', views: 9, waitMs: null, lateFrames: 1, worstMs: 117, frozenMs: 100, screenWaitMs: 0, jsMs: 100 }]);
 });
 
 test('a step where the app did nothing is an error that names it, never zeros', () => {
@@ -72,7 +72,30 @@ test('JavaScript with no frame is a step that happened', () => {
   const rows = recording();
   rows.sched.push([12, second(5.1), ms(30)]);
   const { stdout } = analyze(rows, [...steps, { name: 'quiet', pid: 42, start: 5, end: 6 }], 'trace');
-  assert.deepEqual(JSON.parse(stdout)[1], { name: 'quiet', lateFrames: 0, worstMs: 0, frozenMs: 0, jsMs: 30 });
+  assert.deepEqual(JSON.parse(stdout)[1], { name: 'quiet', waitMs: null, lateFrames: 0, worstMs: 0, frozenMs: 0, screenWaitMs: 0, jsMs: 30 });
+});
+
+test('a frame that only waited for the screen is not late, and one that worked too long is, by its own work', () => {
+  const rows = recording();
+  rows.slice = [
+    [second(1.1), ms(60), 'DrawFrame 1', 0, 111], [second(1.1), ms(50), 'dequeueBuffer', 1, 111],
+    [second(1.1), ms(58), 'Choreographer#doFrame 1', 0, 110], [second(1.1), ms(55), 'postAndWait', 1, 110],
+    [second(1.4), ms(90), 'DrawFrame 2', 0, 111], [second(1.4), ms(30), 'dequeueBuffer', 1, 111],
+  ];
+  const [open] = JSON.parse(analyze(rows, steps, 'trace').stdout);
+  assert.deepEqual([open.lateFrames, open.worstMs, open.frozenMs, open.screenWaitMs], [1, 60, 43, 135]);
+});
+
+test('the wait ends with the first frame begun after the content was ready, once it is drawn', () => {
+  const rows = recording();
+  rows.slice.push(
+    [second(1.19), ms(4), 'DrawFrame 0', 0, 111],
+    [second(1.3), ms(20), 'Choreographer#doFrame 2', 0, 110], [second(1.31), ms(30), 'DrawFrame 2', 0, 111],
+  );
+  const waitOf = (readyAt) => JSON.parse(analyze(rows, [{ ...steps[0], readyAt }], 'trace').stdout)[0].waitMs;
+  assert.equal(waitOf(1.15), 340, 'the frame under way at 1.15 cannot hold it');
+  assert.equal(waitOf(1.9), null, 'no frame came after');
+  assert.equal(waitOf(null), null);
 });
 
 test('a pid the trace does not know is an error', () => {
