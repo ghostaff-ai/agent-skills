@@ -321,10 +321,12 @@ and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.confi
 - `login.signedOut` is a testID only the sign-in screen shows; with it a session is kept
   between measurements. Leave it out if the app also opens for guests, or if its test
   server starts empty each time: it then signs in on every run.
-- `commands.measure` replaces `pnpm smooth:measure run` where a test server has to run beside
-  it (Firebase emulators started around the command, a lock on a shared database). It must
-  pass its arguments on: `run` now also takes `--before` and `--after`. `noise` and `film`
-  need the same server, so give them the same wrapper.
+- `commands.server` goes in front of `pnpm smooth:measure run`, `noise` and `film` where a
+  test server has to run beside them (Firebase emulators started around the command, a lock
+  on a shared database): a command that runs the one it is handed and passes its arguments
+  on. Where starting that server is heavy work, start it with `pnpm smooth:turn measure --`
+  in front, so it waits for its turn too. (`commands.measure`, from before `noise` existed,
+  stands for `pnpm smooth:measure run` with the server around it; it still works for `run`.)
 - `commands.buildJs` (optional) makes a build that differs from another only in its
   JavaScript, in under a minute: it takes the APK to write and the one to start from. The
   repo writes it, because the bundler's command is its own: bundle the JavaScript as the

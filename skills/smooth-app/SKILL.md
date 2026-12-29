@@ -166,8 +166,10 @@ Before the first fix, the flow as it is:
 pnpm smooth:measure run <flow> --device <serial> --apk <dir>/before.apk --out <dir>/before
 ```
 
-If the config has `commands.measure`, use it in place of `pnpm smooth:measure run`:
-the app there needs its test server running, or locked, beside it.
+If the config has `commands.server`, put it in front of every `pnpm smooth:measure run`,
+`noise` and `film`: the app there needs its test server running, or locked, beside it.
+(An older config has `commands.measure` instead, which stands for `pnpm smooth:measure run`
+alone.)
 
 **Five plays from a fresh start at each speed**, so run it in the background (a
 flow of ten steps takes about a quarter of an hour); a table with the median per step.
