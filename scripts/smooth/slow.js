@@ -13,6 +13,8 @@ const GROUP = '/dev/cpuctl/top-app/cgroup.procs';
 const LOOPS_PER_CORE = 3;
 
 const SPEEDS = ['fast', 'slow'];
+/** A third one, played only where the config says what a slow network is (network.js): the phone at full speed, its answers late. */
+const NETWORK = 'network';
 
 const LOOP = 'while :; do :; done';
 
@@ -29,9 +31,12 @@ const slowDown = (device, seconds) => {
   }
 };
 
-const readSpeeds = (value) => {
-  const speeds = value ? value.split(',') : SPEEDS;
-  if (!speeds.every((speed) => SPEEDS.includes(speed))) throw new Error(`--speeds takes ${SPEEDS.join(' and ')}, not "${value}"`);
+/** `slowNetwork` is whether this repo's config describes one. */
+const readSpeeds = (value, slowNetwork = false) => {
+  const known = slowNetwork ? [...SPEEDS, NETWORK] : SPEEDS;
+  const speeds = value ? value.split(',') : known;
+  if (!slowNetwork && speeds.includes(NETWORK)) throw new Error('--speeds network needs `network.roundTripMs` or `network.kbps` in the config: what a slow network is, for this app');
+  if (!speeds.every((speed) => known.includes(speed))) throw new Error(`--speeds takes ${known.join(', ')}, not "${value}"`);
   return speeds;
 };
 

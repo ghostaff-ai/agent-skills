@@ -191,6 +191,7 @@ it: the right account, real content, nothing covering the screen. What each says
 | JS ms | how long a tap may wait | rendering what is not on screen, repeated work per row |
 | MB, Java MB | the app nears the ceiling where Android kills it, read after a forced clean-up | big images, lists that are not virtualised |
 | views | how much is mounted | hidden tabs, `.map()` over a growing list |
+| requests, net KB | what the step asked its server for, and the bytes both ways; only where the config has `network` | reads one after another, the same read made twice, a whole list read to show its top |
 
 On a Simulator:
 
@@ -206,13 +207,25 @@ speeds and no third: a change that helps at both ends does not break in the midd
 and each speed costs its own minutes. The slow one is an old phone more or less,
 never one model: compare it with itself. A Simulator has only the fast one.
 
+**Where the config has `network`, a third row, «(slow network)»**: the phone at full
+speed and every answer from the server late, at the delay and the speed the config
+gives. The test server is on this computer and answers at once, so without this row an
+app whose waits are round trips reads quick on every emulator, and a fix that saves a
+request shows no gain. Its «wait ms» is the number to read; like the slow phone, it is
+one made-up network, compared only with itself. «requests» and «net KB» are counted on
+every row, and they are the cause to look for when that wait is long: each request one
+after another costs a round trip. Only what goes through `reversePorts` is slowed and
+counted: a request to anywhere else is not in it. `--speeds network` plays that row alone.
+
 ## 5. Find the cause
 
 ```bash
 pnpm smooth:measure why <dir>/before/fast-1 <step>     # or slow-1
 ```
 
-**The worst step** is the one with the longest wait; with no wait over 300 ms, the
+**The worst step** is the one with the longest wait, the «(slow network)» rows included
+(there, count its requests in the code before opening a trace: the time is spent
+waiting, not working); with no wait over 300 ms, the
 one with the most frozen ms; with no freeze over 50 ms, the one with the most JS ms;
 then memory. If nothing passes 300 ms of wait, 50 ms frozen or 300 ms of JS, the flow
 is already smooth: write its page and stop. In the longest frame, time **waiting** is not
@@ -245,6 +258,9 @@ Causes seen so far, with their fix:
   that never stops, so the tool learns where its taps go with the animations off.
 - **A closed modal that works all along**: it is mounted, so its sums run on every
   snapshot. Work them out once it has been opened.
+- **A long wait on the slow network only**: reads that wait for each other (ask for
+  them together, or keep what the second one needs), a read made again for what is
+  already on the device, more rows read than are shown.
 
 ## 6. Fix one thing, then judge it
 
@@ -364,7 +380,8 @@ name only once): what a person does, on data heavy enough to hurt (say why), who
 in (`as`), the `waitFor` testID that shows the app is ready, each step with one action
 (`launch` from closed, `tap` a testID, `link`, `key`, `scroll` down n times (up when n
 is negative), `swipe` a rail `{ "on": testID, "times": n }`) and the seconds to record.
-`"neverRests": true` for a screen with something always moving. `pnpm smooth:measure check`
+`"neverRests": true` for a screen with something always moving. An app that waits for
+a server gets `network` in the config once, for every flow. `pnpm smooth:measure check`
 says whether it can be played.
 
 Setting up a repo for the first time: README.md, «Smoothness passes».
