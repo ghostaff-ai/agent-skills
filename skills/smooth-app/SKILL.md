@@ -101,6 +101,11 @@ WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c <dir>/
 export DISPLAY=:1        # the new one in /tmp/.X11-unix; `glxinfo -B` names the card, never llvmpipe
 ```
 
+It needs `XDG_RUNTIME_DIR=/run/user/$(id -u)`, which a shell with no desktop lacks. On a
+computer with two cards it takes the one built into the processor, and the emulator crashes
+as the app opens: name the other with `WLR_RENDER_DRM_DEVICE=/dev/dri/renderD<n>` and check
+`glxinfo -B` again.
+
 Keep each build's APK: `before.apk` is needed again for every later measurement. The
 tool signs in by itself, only on emulators, and wipes the app's data there when
 somebody else was signed in. A real phone is refused: its session may be its owner's.
@@ -111,6 +116,11 @@ the tool accepts it and signs in again.
 under a minute, where the config has `commands.buildJs` (it takes the new APK and the
 one to put the JavaScript in, and refuses a base with another native side). Without
 that key every build is a whole one.
+
+**A change that lives in `app.json` alone** (an option of how the JavaScript is built, say)
+is not seen by Gradle: the next whole build carries the old JavaScript, byte for byte. Delete
+`android/app/build/generated/assets/createBundleReleaseJsAndAssets` first, and check that
+the two APKs' `assets/index.android.bundle` differ before measuring one against the other.
 
 **On a Mac**, when `commands.device` does not run there: use an iOS Simulator (below),
 or start an emulator from Android Studio (an `arm64-v8a` image, graphics «Hardware»),
@@ -318,6 +328,8 @@ Two things a faster screen breaks without any number or screenshot saying so:
 - **`memo` freezes text worked out from the clock.** «Today», «3 days ago» were right
   only because the row kept being drawn again. Work the text out outside and pass
   it as a string, with a test that moves the clock a day.
+  React Compiler does the same to the whole app at once: it keeps what a call gave for as
+  long as its arguments are the same, and the clock is not an argument.
 - **A quicker tab change loses to a finger.** A fling 50 ms after tapping a tab can
   send a pager back while the tab stays lit. Try it a dozen times on both builds.
 

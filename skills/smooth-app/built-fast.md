@@ -65,3 +65,8 @@ help, adds its line here (SKILL.md §7), and keeps the page this short.
   **`removeClippedSubviews` on a screen's scroll view on iOS** (no difference), **stopping a light
   screen from redrawing on a tab change** (41 to 36 ms, inside the noise).
 - **A smaller first page of a chat** (40 messages, not 300): on a slow network scrolling up stopped.
+- **React Compiler over an app whose text reads the clock.** Faster twice running (opening a
+  screen, 0.40 to 0.29 s of JavaScript; its tab changes 50 to 150 ms shorter), and «in 45 min»
+  stayed on screen ten minutes later, in about 20 places. It also left 204 of 1,257 components
+  as they were, the heavy screens among them, and the tests never ran compiled code. First the
+  clock text goes in as a string, and the tests run what the build runs.
