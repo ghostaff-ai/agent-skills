@@ -51,6 +51,22 @@ const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encodin
 /** Where each pass of a `scroll` starts and ends, as parts of the height: down, or up when negative (a chat is read upwards). */
 const scrollTravel = (times) => ({ from: times > 0 ? 0.75 : 0.3, to: times > 0 ? 0.3 : 0.75, times: Math.abs(times) });
 
+/** A step may say how it is done here when it is not as on Android: in a pager, a finger from the edge changes page instead of going back. */
+const onIos = ({ ios, ...action }) => ios ?? action;
+
+/** Android's back button, which an iPhone does not have: there it is a finger from the left edge. */
+const BACK = 'KEYCODE_BACK';
+const backTravel = ({ width, height }) => ({ startX: 1, endX: width * 0.8, y: height / 2 });
+
+/**
+ * iOS asks «Open in …?» the first time a link opens an app, and nobody is there to answer.
+ * This is where it keeps the answer: who opens the link, the link's scheme, and the app allowed.
+ */
+const linkApproval = (link, pkg) => [
+  'defaults', 'write', 'com.apple.launchservices.schemeapproval',
+  `com.apple.CoreSimulator.CoreSimulatorBridge-->${link.split(':')[0]}`, '-string', pkg,
+];
+
 const createDriver = (udid, pkg, workDir) => {
   const call = (endpoint, body) => {
     const post = body ? ['-X', 'POST', '-H', 'Content-Type: application/json', '-d', JSON.stringify(body)] : [];
@@ -109,7 +125,8 @@ const createDriver = (udid, pkg, workDir) => {
     throw new Error(`None of ${testIds.join(', ')} appeared on ${udid}`);
   };
   /** What the step will do, found BEFORE its clock starts: looking for a testID stalls the app. */
-  const prepare = (action) => {
+  const prepare = (written) => {
+    const action = onIos(written);
     if (action.tap) {
       const [x, y] = findAny([action.tap], 30).centre;
       return () => call('touch', { x, y });
@@ -128,6 +145,15 @@ const createDriver = (udid, pkg, workDir) => {
       return () => {
         for (let i = 0; i < action.swipe.times; i += 1) call('swipe', { startX, startY: centre[1], endX, endY: centre[1], duration: 0.1 });
       };
+    }
+    if (action.link) {
+      simctl('spawn', udid, ...linkApproval(action.link, pkg));
+      return () => simctl('openurl', udid, action.link);
+    }
+    if (action.key === BACK) {
+      const { width, height } = sizeOf(screen());
+      const { startX, endX, y } = backTravel({ width, height });
+      return () => call('swipe', { startX, startY: y, endX, endY: y, duration: 0.2 });
     }
     throw new Error(`A Simulator cannot play ${JSON.stringify(action)} yet`);
   };
@@ -162,10 +188,21 @@ const record = (udid, pid, trace) => {
   return {
     started: Promise.race([ended(waiting), recorderEnded.then(() => { throw new Error('Instruments stopped before recording'); })]),
     stop: async () => {
+      waiting.kill();
       recorder.kill('SIGINT');
       await recorderEnded;
     },
   };
+};
+
+/** Plays while it records. A step that fails stops the recorder too: left running, it keeps this program, and its turn, for ever. */
+const whileRecording = async (recording, play) => {
+  try {
+    await recording.started;
+    return play();
+  } finally {
+    await recording.stop();
+  }
 };
 
 const playOnce = async ({ driver, udid, pkg }, flow, out) => {
@@ -175,20 +212,19 @@ const playOnce = async ({ driver, udid, pkg }, flow, out) => {
   sleep(3);
   const trace = path.join(out, 'play.trace');
   fs.rmSync(trace, { recursive: true, force: true });
-  const recording = record(udid, pid, trace);
-  await recording.started;
-  sleep(1);
-  const steps = flow.steps.map((step) => {
-    const act = driver.prepare(step.do);
+  const steps = await whileRecording(record(udid, pid, trace), () => {
     sleep(1);
-    const start = Date.now();
-    act();
-    sleep(step.seconds);
-    const end = Date.now();
-    simctl('io', udid, 'screenshot', path.join(out, `${step.name}.png`));
-    return { name: step.name, start, end, memoryMb: footprintMb(pid) };
+    return flow.steps.map((step) => {
+      const act = driver.prepare(step.do);
+      sleep(1);
+      const start = Date.now();
+      act();
+      sleep(step.seconds);
+      const end = Date.now();
+      simctl('io', udid, 'screenshot', path.join(out, `${step.name}.png`));
+      return { name: step.name, start, end, memoryMb: footprintMb(pid) };
+    });
   });
-  await recording.stop();
   fs.writeFileSync(path.join(out, 'steps.json'), JSON.stringify(steps, null, 1));
   return { trace, steps };
 };
@@ -340,4 +376,4 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   return { use, play: (dir) => playOnce({ driver, udid, pkg }, flow, dir), stop };
 };
 
-module.exports = { analyse, centreIn, installWith, isSimulator, judgeSteps, longestMs, parseSamples, prepareSimulator, scrollTravel, why };
+module.exports = { analyse, backTravel, centreIn, installWith, isSimulator, judgeSteps, linkApproval, longestMs, onIos, parseSamples, prepareSimulator, scrollTravel, whileRecording, why };

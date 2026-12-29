@@ -172,6 +172,7 @@ test('a config that could not be played is refused, naming what is wrong', () =>
   assert.match(broken((_, home) => { home.code = ['gone.tsx']; }), /gone\.tsx/);
   assert.match(broken((_, home) => { home.steps.push(home.steps[0]); }), /share a name/);
   assert.match(broken((_, home) => { home.steps[0].do = { tap: 'a', key: 'b' }; }), /one of launch/);
+  assert.match(broken((_, home) => { home.steps[0].do = { key: 'KEYCODE_BACK', ios: { tpa: 'back' } }; }), /ios: one of launch/);
   assert.match(broken((_, home) => { home.steps[0].seconds = 0; }), /seconds/);
   assert.match(broken((_, home) => { home.steps[0].do = { scroll: 0 }; }), /negative to go up/);
   assert.match(broken((_, home) => { home.steps[0].do = { swipe: { on: 'rail' } }; }), /swipe/);

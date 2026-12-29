@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const { centreIn, installWith, isSimulator, judgeSteps, longestMs, parseSamples, prepareSimulator, scrollTravel } = createRequire(import.meta.url)('../smooth/ios.js');
+const { backTravel, centreIn, installWith, isSimulator, judgeSteps, linkApproval, longestMs, onIos, parseSamples, prepareSimulator, scrollTravel, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
 
 test('a Simulator is told from an Android serial', () => {
   assert.equal(isSimulator('FDB90AD4-52AC-41C7-884E-76FB7B47AC7C'), true);
@@ -47,6 +47,35 @@ test('a rest ends a stretch', () => {
 test('a scroll goes down, or up when its count is negative', () => {
   assert.deepEqual(scrollTravel(3), { from: 0.75, to: 0.3, times: 3 });
   assert.deepEqual(scrollTravel(-2), { from: 0.3, to: 0.75, times: 2 });
+});
+
+test('going back is a finger from the left edge across most of the screen, level all the way', () => {
+  const { startX, endX, y } = backTravel({ width: 400, height: 800 });
+  assert.ok(startX < 5, 'iOS takes it for going back only from the very edge');
+  assert.ok(endX > 200, 'and lets go of the screen when it stops before the middle');
+  assert.equal(y, 400);
+});
+
+test('a step is played as it says for iOS, or else as on Android', () => {
+  assert.deepEqual(onIos({ key: 'KEYCODE_BACK', ios: { tap: 'header-back' } }), { tap: 'header-back' });
+  assert.deepEqual(onIos({ key: 'KEYCODE_BACK' }), { key: 'KEYCODE_BACK' });
+});
+
+test('a link is approved for its own scheme and the app being measured, so iOS does not stop to ask', () => {
+  const [key, , app] = linkApproval('ordago://tournament/abc', 'com.example.app').slice(3);
+  assert.equal(key, 'com.apple.CoreSimulator.CoreSimulatorBridge-->ordago');
+  assert.equal(app, 'com.example.app');
+});
+
+test('the recorder is stopped whether the play ends, fails or never starts', async () => {
+  let stopped = 0;
+  const recording = (started) => ({ started, stop: async () => { stopped += 1; } });
+  assert.equal(await whileRecording(recording(Promise.resolve()), () => 'steps'), 'steps');
+  assert.equal(stopped, 1);
+  await assert.rejects(whileRecording(recording(Promise.resolve()), () => { throw new Error('None of x appeared'); }), /None of x appeared/);
+  assert.equal(stopped, 2);
+  await assert.rejects(whileRecording(recording(Promise.reject(new Error('stopped before recording'))), () => 'steps'), /before recording/);
+  assert.equal(stopped, 3);
 });
 
 test('the app is installed by the repo\'s own command, told which app, Simulator and JavaScript', () => {

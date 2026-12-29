@@ -172,7 +172,9 @@ of `--apk`, or `--app … --before <js dir> --after <js dir>`.
 This part was written on one repo's Mac and has been made to read its paths and the
 app's name from the config since, with no Mac to run it on: **the first pass on a Mac
 runs it once on a flow already measured, and fixes here what does not hold**, before
-believing its numbers. A Simulator cannot play `launch`, `link` or `key` yet.
+believing its numbers. A Simulator plays
+`link` and `KEYCODE_BACK` (a finger from the left edge, or what the step says under `ios`),
+and cannot play `launch` or another `key` yet.
 
 ## 4. Measure
 
