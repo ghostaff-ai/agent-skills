@@ -110,13 +110,14 @@ const noiseOf = (first, second, minRuns = MIN_RUNS) => {
       if (verdict === 'better' || verdict === 'worse') invented += 1;
       if (gap > worst.gap) worst = { gap, step: step.name };
     }
+    const gapSaid = `widest gap ${worst.gap}${worst.step ? ` (${worst.step})` : ''}`;
+    // A column `compare` never judges has nothing to be quiet for.
+    if (!Number.isFinite(floor)) return { key, loud: false, text: `${label.padEnd(14)} ${'never judged'.padEnd(46)} ${gapSaid}` };
     const busy = timed && !quiet;
-    const loud = busy || invented > 0;
     let said = 'quiet';
     if (busy) said = 'NOT QUIET: the computer was busy';
     else if (invented) said = `NOT QUIET: ${invented} step${invented > 1 ? 's' : ''} changed with nothing changed`;
-    else if (!Number.isFinite(floor)) said = 'never judged';
-    return { key, loud, text: `${label.padEnd(14)} ${said.padEnd(46)} widest gap ${worst.gap}${worst.step ? ` (${worst.step})` : ''}, judged from ${floor}` };
+    return { key, loud: busy || invented > 0, text: `${label.padEnd(14)} ${said.padEnd(46)} ${gapSaid}, judged from ${floor}` };
   });
   const loud = rows.filter((row) => row.loud).map(({ key }) => key);
   const text = [

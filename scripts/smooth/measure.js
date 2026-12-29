@@ -454,14 +454,16 @@ const run = async (flowName, options) => {
   return console.log(compare(results[0], results[1], { minRuns: Math.min(MIN_RUNS, plays), noise: noiseBeside(sides[0].out) }).text);
 };
 
-/** The check of this computer kept beside two measurements, in DIR/noise, when somebody made one. */
+/**
+ * The check of this computer kept near two measurements, when somebody made one: DIR/noise beside
+ * DIR/before, or beside the folder a pair played in turns was left in (DIR/noise for DIR/fix-1/before).
+ */
 const noiseBeside = (beforeDir, asked) => {
-  const file = path.join(asked ?? path.join(path.dirname(path.resolve(beforeDir)), 'noise'), NOISE);
-  if (!fs.existsSync(file)) {
-    if (asked) throw new Error(`No noise check in ${asked}: \`measure.js noise <flow> … --out ${asked}\` makes one`);
-    return null;
-  }
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const parent = path.dirname(path.resolve(beforeDir));
+  const places = asked ? [asked] : [path.join(parent, 'noise'), path.join(path.dirname(parent), 'noise')];
+  const file = places.map((place) => path.join(place, NOISE)).find((each) => fs.existsSync(each));
+  if (!file && asked) throw new Error(`No noise check in ${asked}: \`measure.js noise <flow> … --out ${asked}\` makes one`);
+  return file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 };
 
 const noise = async (flowName, options) => {

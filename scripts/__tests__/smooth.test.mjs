@@ -118,6 +118,10 @@ test('a column that changed with nothing changed is not quiet, and a busy comput
   const busy = noiseOf(measured(FEW, { loads: [0.2, 1.4, 0.2, 0.2, 0.2] }), measured(FEW));
   assert.deepEqual(busy.noise.loud, ['lateFrames', 'worstMs', 'frozenMs', 'jsMs'], 'sizes are still quiet');
   assert.throws(() => noiseOf(measured([1, 2, 1]), measured(FEW)), /Fewer than 5 plays/);
+  const waiting = (screenWaitMs, loads) => ({ flow: 'f', device: 'd', loads, steps: [{ name: 's', screenWaitMs }] });
+  const never = noiseOf(waiting(five(900), [1.4, 1.4, 1.4, 1.4, 1.4]), waiting(five(1), QUIET));
+  assert.deepEqual(never.noise.loud, [], 'a column that is never judged is never loud');
+  assert.match(never.text, /screen wait +never judged +widest gap 899/);
 });
 
 test('compare does not judge a column the noise check found loud, nor a move the same build made by itself', () => {

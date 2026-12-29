@@ -378,6 +378,9 @@ test('compare reads the noise check kept beside the two, wants five plays, and t
   writeFileSync(path.join(dir, 'noise/noise.json'), JSON.stringify({ flow: 'f', device: 'd', loud: ['lateFrames'], gaps: {} }));
   assert.match(compare(before, after).stdout, /s +44→1 \?[^]*late frames not judged/);
   assert.match(compare(before, after, '--noise', path.join(dir, 'nowhere')).stderr, /No noise check in /);
+  const [inTurns, itsAfter] = [result('fix-1/before', [40, 44, 50, 41, 47]), result('fix-1/after', [1, 2, 1, 2, 1])];
+  assert.match(compare(inTurns, itsAfter).stdout, /late frames not judged/, 'the check beside the folder of a pair');
+  rmSync(path.join(dir, 'noise'), { recursive: true });
   const [old, older] = [result('old/before', [40, 44, 50]), result('old/after', [1, 2, 1])];
   assert.match(compare(old, older).stderr, /Fewer than 5 plays[^]*--runs 3/);
   assert.match(compare(old, older, '--runs', '3').stdout, /s +44→1 \+[^]*one time in ten/);
