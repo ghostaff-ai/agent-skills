@@ -176,8 +176,9 @@ If the config has `commands.server`, put it in front of every `pnpm smooth:measu
 (An older config has `commands.measure` instead, which stands for `pnpm smooth:measure run`
 alone.)
 
-**Five plays from a fresh start at each speed**, so run it in the background (a
-flow of ten steps takes about a quarter of an hour); a table with the median per step.
+**Five plays from a fresh start at each speed**, so run it in the background: a
+flow of a dozen steps takes over twenty minutes, and two builds in turns twice
+that. A table with the median per step.
 `--runs 1` is a quick look to find the cause, and `compare` refuses it as proof;
 `--speeds fast` plays one speed. Look at the screenshots in `fast-1/` before believing
 it: the right account, real content, nothing covering the screen. What each says:
