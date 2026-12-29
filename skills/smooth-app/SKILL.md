@@ -31,7 +31,9 @@ pnpm smooth:where                    # each screen: openings, people, how long i
 It reads whatever the repo's `where.command` reads. Take the slowest screen that many
 people open. «content» starts once the screen is drawn, so a screen that is heavy to
 draw reads quick there: believe «tap» where it has numbers, and where it has none let
-the quick look below decide. A screen that is not in the table does not report its
+the quick look below decide. (An app that counts its waits in steps gets «waited» and
+«slow» as shares of the openings: take the screen with the most slow waits.) A screen
+that is not in the table does not report its
 wait: that is something to add to the screen, not a quick screen. Crashes or
 complaints go before any table.
 

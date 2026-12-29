@@ -343,7 +343,10 @@ and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.confi
   `{ "screen", "side", "openings", "people", "content_p50", "content_p90", "tap_people", "tap_p50", "tap_p90" }`:
   milliseconds from the screen being on (`content_*`) and from the tap (`tap_*`, with how
   many people sent it) until its content showed; `side` is `"before"` or `"after"` when two
-  versions were asked for. Leave out the clock the app does not record. Production only,
+  versions were asked for. Leave out the clock the app does not record. An app that records
+  its waits in steps (under a second, over a second…) prints `waited`, `slow` and `left`
+  instead: how many of the openings showed a wait, passed the line it calls slow (`where.slow`
+  says which, for the legend), or were left before anything showed. Production only,
   read-only. `minPeople` (20) hides screens too few people opened; `days` (21) is the window.
   A repo without `where` gets told so, with exit 2.
 - `ios` (optional) is for an iOS Simulator: `install` runs from the repo's root with
