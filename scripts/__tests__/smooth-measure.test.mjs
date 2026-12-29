@@ -10,6 +10,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const MEASURE = require.resolve('../smooth/measure.js');
+const { problemsOf } = require('../smooth/config.js');
 const { availableMb, createDevice, inBatches, install, memoryProblem, pidOf, playAll, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn } = require(MEASURE);
 
 const PKG = 'com.example.app';
@@ -400,6 +401,7 @@ test('a play starts only over the floor, which the config sets and 0 turns off',
   assert.match(memoryProblem(8000, 7000), /under the floor of 8000 MB/);
   assert.equal(memoryProblem(0, 10), null);
   assert.equal(memoryProblem(4096, null), null, 'a computer that cannot say is not stopped');
+  for (const wrong of [null, false, '', '4096', -1, NaN]) assert.throws(() => memoryProblem(wrong, 100), /must be a number of MB/, `${JSON.stringify(wrong)} is not «off»`);
   assert.match(memoryProblem(4096, 100), /stop the ones you started/, 'it says whose the rest is');
 });
 
@@ -434,4 +436,12 @@ test('a play that fails lets go of the session too', async () => {
   fake.play = async () => { throw new Error('the app crashed'); };
   await assert.rejects(playAll(playsOf(['fast'], 1, pair), fake, { plays: 1, both: true, short, log: () => {} }), /crashed/);
   assert.deepEqual(did, ['use a.apk again', 'stop']);
+});
+
+test('the config\'s floor is a number of MB or left out: nothing else is read as «never stop»', () => {
+  const base = { package: PKG, commands: { build: 'b', device: 'd' }, pages: '.', flows: { home: { open: [{ waitFor: 'home' }], steps: [{ name: 'launch', do: { launch: true }, seconds: 1 }] } } };
+  const about = (memory) => problemsOf({ ...base, memory }, '.').filter((problem) => problem.startsWith('memory.floorMb'));
+  for (const fine of [undefined, {}, { floorMb: 0 }, { floorMb: 4096 }, { floorMb: 2500.5 }]) assert.deepEqual(about(fine), [], JSON.stringify(fine));
+  for (const wrong of [-1, null, false, '', '4096', NaN, Infinity]) assert.equal(about({ floorMb: wrong }).length, 1, JSON.stringify(wrong));
+  assert.deepEqual(problemsOf(base, '.'), [], 'and the rest of this config is fine, so the check above is about memory alone');
 });

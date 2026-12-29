@@ -51,7 +51,7 @@ const problemsOf = (config, root, twice = []) => {
     need(config.reversePorts?.length > 0, 'network: it stands in front of `reversePorts`, and there are none');
     need(['roundTripMs', 'kbps'].every((key) => config.network[key] === undefined || config.network[key] >= 0), 'network: roundTripMs and kbps are numbers, either left out when the network is only counted');
   }
-  need(config.memory?.floorMb === undefined || config.memory.floorMb >= 0, 'memory.floorMb: the MB of available memory under which a measurement stops, 0 for never');
+  need(config.memory?.floorMb === undefined || (Number.isFinite(config.memory.floorMb) && config.memory.floorMb >= 0), 'memory.floorMb: the MB of available memory under which a measurement stops, 0 for never');
   need(!config.ios || config.ios.install, 'ios.install: what puts the app, with this checkout\'s JavaScript, on a Simulator');
   twice.forEach((name) => problems.push(`${name}: in the config's flows and in ${FLOWS}/${name}.json, keep one`));
   const flows = Object.entries(config.flows || {});

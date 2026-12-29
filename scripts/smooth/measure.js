@@ -470,7 +470,9 @@ const availableMb = (read = () => fs.readFileSync('/proc/meminfo', 'utf8')) => {
  * every session on it (2026-12-29).
  */
 const memoryProblem = (floorMb = MEMORY_FLOOR_MB, available = availableMb()) => {
-  if (available === null || !(floorMb > 0) || available >= floorMb) return null;
+  // Only a plain 0 turns it off: anything else that is not a number is a config the loader refuses, never «off».
+  if (!Number.isFinite(floorMb) || floorMb < 0) throw new Error('memory.floorMb must be a number of MB, 0 for never');
+  if (available === null || floorMb === 0 || available >= floorMb) return null;
   return [
     `Stopped before the next play: ${available} MB of memory available, under the floor of ${floorMb} MB (\`memory.floorMb\` in the config).`,
     'This tool has stopped what it started: its trace, its proxy, its driver. The emulator, the display and the test server are yours:',
