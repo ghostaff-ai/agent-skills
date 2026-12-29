@@ -216,6 +216,13 @@ test('integrationCheck defaults off, and a malformed one is rejected at load', (
   assert.ok(c.integrationCheck.timeoutMs > 0, 'a timeout is always set');
 });
 
+test('afterRebase defaults off, and a malformed one is rejected at load', () => {
+  assert.equal(DEFAULTS.afterRebase, null);
+  assert.throws(() => loadConfig(repoWithConfig({ afterRebase: 'bash fix.sh' })), /afterRebase/);
+  assert.throws(() => loadConfig(repoWithConfig({ afterRebase: { command: ' ' } })), /afterRebase/);
+  assert.equal(loadConfig(repoWithConfig({ afterRebase: { command: 'bash fix.sh' } })).afterRebase.command, 'bash fix.sh');
+});
+
 // --- review rounds ------------------------------------------------------------
 
 test('only disagreements are rounds: approvals, carried or not, spend none', () => {
@@ -855,7 +862,7 @@ test('headCarriesWorkBeyond: an unreachable head keeps the old reading', () => {
 
 // A base that bumps a submodule: the rebase moves the recorded commit, and the
 // checkout must follow it, or the next run's preflight reads the tree as dirty.
-const { rebaseOnto } = require('../pr-land.js');
+const { rebaseOnto, runAfterRebase } = require('../pr-land.js');
 
 /** A repo whose `develop` bumped submodule `lib` to `bumpTo` (a real commit by default) after `feature` branched. */
 function repoWithSubmoduleBump({ bumpTo } = {}) {
@@ -925,4 +932,32 @@ test('rebaseOnto: a submodule that cannot be updated is reported, with the rebas
   assert.equal(run(repo, 'rev-parse --abbrev-ref HEAD'), 'feature', 'the branch is not left mid-rebase');
   assert.equal(run(repo, 'merge-base --is-ancestor develop HEAD && echo yes'), 'yes', 'the rebase itself is kept');
   assert.equal(run(repo, 'rev-parse HEAD:lib'), unreachable, 'the tree records the base\'s pointer');
+});
+
+test('runAfterRebase: the command may commit on the rebased branch', () => {
+  const { repo, run } = repoWithSubmoduleBump();
+  withRebaseGitEnv(() => inRepo(repo, () => {
+    rebaseOnto('develop');
+    runAfterRebase({ command: 'git mv f.txt g.txt && git commit -qm renumbered' });
+  }));
+  assert.equal(run(repo, 'log -1 --format=%s'), 'renumbered');
+  assert.equal(run(repo, 'status --porcelain'), '');
+  assert.equal(run(repo, 'merge-base --is-ancestor develop HEAD && echo yes'), 'yes');
+});
+
+test('runAfterRebase: a failing command stops the run, with the rebase kept', () => {
+  const { repo, run } = repoWithSubmoduleBump();
+  assert.throws(
+    () => withRebaseGitEnv(() => inRepo(repo, () => {
+      rebaseOnto('develop');
+      runAfterRebase({ command: 'exit 3' });
+    })),
+    /rebased, but afterRebase \(`exit 3`\) failed — fix by hand, then re-run/,
+  );
+  assert.equal(run(repo, 'rev-parse --abbrev-ref HEAD'), 'feature');
+  assert.equal(run(repo, 'merge-base --is-ancestor develop HEAD && echo yes'), 'yes');
+});
+
+test('runAfterRebase: a repo that sets none runs nothing', () => {
+  assert.doesNotThrow(() => runAfterRebase(null));
 });
