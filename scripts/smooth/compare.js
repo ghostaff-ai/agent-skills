@@ -33,6 +33,9 @@ const METRICS = {
   memoryMb: { label: 'MB', floor: 15 },
   javaMb: { label: 'Java MB', floor: 5 },
   views: { label: 'views', floor: 50 },
+  // Counted by network.js, where the config has `network`: what the step asked its server for.
+  requests: { label: 'requests', floor: 2 },
+  netKb: { label: 'net KB', floor: 10 },
 };
 
 const MIN_RUNS = 5;
@@ -60,13 +63,15 @@ const metricsOf = (...results) => Object.keys(METRICS).filter((key) => results.s
 /** A play that lost its number has no median to show. */
 const shown = (values) => (values?.every(Number.isFinite) ? median(values) : '–');
 
-const pad = (cells) => cells.map((cell, i) => (i === 0 ? String(cell).padEnd(18) : String(cell).padStart(14))).join('');
+const pad = (cells, first = 18) => cells.map((cell, i) => (i === 0 ? String(cell).padEnd(first) : String(cell).padStart(14))).join('');
+/** Wide enough for the longest step's name, «(slow network)» included. */
+const firstColumn = ({ steps }) => Math.max(18, ...steps.map(({ name }) => name.length + 2));
 
 const table = (result) => {
   const keys = metricsOf(result);
   return [
-    pad(['step', ...keys.map((key) => METRICS[key].label)]),
-    ...result.steps.map((step) => pad([step.name, ...keys.map((key) => shown(step[key]))])),
+    pad(['step', ...keys.map((key) => METRICS[key].label)], firstColumn(result)),
+    ...result.steps.map((step) => pad([step.name, ...keys.map((key) => shown(step[key]))], firstColumn(result))),
   ].join('\n');
 };
 
@@ -154,12 +159,12 @@ const compare = (before, after, { minRuns = MIN_RUNS, noise = null } = {}) => {
       if (verdict !== 'same') verdicts.push({ step: step.name, metric: key, verdict });
       const mark = { better: ' +', worse: ' !', same: '', unmeasured: ' ?' }[verdict];
       return `${shown(step[key])}→${shown(next[key])}${mark}`;
-    })]);
+    })], firstColumn(before));
   });
   const count = (kind) => verdicts.filter(({ verdict }) => verdict === kind).length;
   const inTurns = before.sitting && before.sitting === after.sitting;
   const text = [
-    pad(['step', ...keys.map((key) => METRICS[key].label)]),
+    pad(['step', ...keys.map((key) => METRICS[key].label)], firstColumn(before)),
     ...rows,
     `+ better: ${count('better')}   ! worse: ${count('worse')}   ? unmeasured: ${count('unmeasured')}   (unmarked: within noise)`,
     ...(quiet ? [] : ['The computer was busy during one of the two: measure both again, in turns (`run --before A --after B`).']),

@@ -47,6 +47,10 @@ const problemsOf = (config, root, twice = []) => {
   }
   need(!config.ready || config.ready.match, 'ready.match: the text of the log line a screen writes when it has its content');
   need(!config.where || config.where.command, 'where.command: what prints, as JSON, how long each screen made people wait');
+  if (config.network) {
+    need(config.reversePorts?.length > 0, 'network: it stands in front of `reversePorts`, and there are none');
+    need(['roundTripMs', 'kbps'].every((key) => config.network[key] === undefined || config.network[key] >= 0), 'network: roundTripMs and kbps are numbers, either left out when the network is only counted');
+  }
   need(!config.ios || config.ios.install, 'ios.install: what puts the app, with this checkout\'s JavaScript, on a Simulator');
   twice.forEach((name) => problems.push(`${name}: in the config's flows and in ${FLOWS}/${name}.json, keep one`));
   const flows = Object.entries(config.flows || {});

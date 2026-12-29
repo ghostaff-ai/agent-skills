@@ -23,7 +23,11 @@
  * `noise` is the same with one build on both sides: what differs there, this
  * computer made up. `compare` reads DIR/noise beside the two when it is there.
  *
- * `--runs 1` is a quick look; `--speeds fast` or `slow` plays one of them; `compare`
+ * With `network` in the config the app reaches its test server through network.js, which
+ * counts each step's requests and bytes, and a third speed, «network», plays the flow
+ * with every answer late and no faster than a poor connection.
+ *
+ * `--runs 1` is a quick look; `--speeds fast`, `slow` or `network` plays one of them; `compare`
  * wants five. `run`, `noise` and `film` wait for their turn on this computer
  * (turn.js), so other agents' work never runs under them.
  *
@@ -41,6 +45,7 @@ const { BUSY_LOAD, MIN_RUNS, compare, noiseOf, table } = require('./compare.js')
 const { loadConfig, repoRoot } = require('./config.js');
 const { film } = require('./film.js');
 const ios = require('./ios.js');
+const { countsOf, slowOf, startProxy } = require('./network.js');
 const { readSpeeds, slowDown } = require('./slow.js');
 const { takeTurn } = require('./turn.js');
 
@@ -51,6 +56,8 @@ const REMOTE_TRACE = '/data/misc/perfetto-traces/smooth.pftrace';
 const SIGNED_IN = '/data/local/tmp/smooth-signed-in';
 const ANIMATION_SCALES = ['animator_duration_scale', 'transition_animation_scale', 'window_animation_scale'];
 const NOISE = 'noise.json';
+/** What a step's row is called at each speed. */
+const ROW = { fast: '', slow: ' (slow)', network: ' (slow network)' };
 
 const sleep = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
 
@@ -214,22 +221,28 @@ const pidOf = (device, pkg, stepName) => {
   return pid;
 };
 
-/** Plays the steps and writes down when each began, ended and, where the app says so (`ready` in the config), had its content. */
-const recordSteps = (device, { package: pkg, ready }, flow, out, speed) => {
+/**
+ * Plays the steps and writes down when each began, ended and, where the app says so (`ready` in the config), had its
+ * content. `proxy` is what the app's requests go through, when the config has `network`: its log says what each step asked for.
+ */
+const recordSteps = (device, { package: pkg, ready }, flow, out, speed, proxy = null) => {
   if (ready) device.shell('logcat -c');
   const played = flow.steps.map((step) => {
     const command = device.prepare(step.do, step.name);
     // From a second before the step until it ends: finding the next testID stays quick.
     if (speed === 'slow') slowDown(device, step.seconds + 2);
     sleep(1);
+    const at = Date.now();
     const start = Number(device.shell(`cat /proc/uptime; ${command}`).split(' ')[0]);
     sleep(step.seconds);
     const end = Number(device.shell('cat /proc/uptime').split(' ')[0]);
+    const until = Date.now();
     fs.writeFileSync(path.join(out, `${step.name}.png`), device.adb(['exec-out', 'screencap -p'], { encoding: 'buffer' }));
-    return { name: step.name, pid: pidOf(device, pkg, step.name), start, end, ...memoryOf(device, pkg) };
+    return { at, until, step: { name: step.name, pid: pidOf(device, pkg, step.name), start, end, ...memoryOf(device, pkg) } };
   });
+  const counts = proxy ? countsOf(fs.readFileSync(proxy.log, 'utf8'), played) : [];
   const log = ready ? device.shell(`logcat -d -v monotonic -s ${ready.tag || 'ReactNativeJS'}:I`) : '';
-  const steps = played.map((step) => ({ ...step, readyAt: ready ? readyAt(log, ready.match, step.start, step.end) : null }));
+  const steps = played.map(({ step }, index) => ({ ...step, readyAt: ready ? readyAt(log, ready.match, step.start, step.end) : null, ...counts[index] }));
   fs.writeFileSync(path.join(out, 'steps.json'), JSON.stringify(steps, null, 1));
   return steps;
 };
@@ -245,20 +258,47 @@ const restart = (device, { package: pkg }, flow) => {
 };
 
 const TRACE = 'trace.pftrace';
+const NETWORK_LOG = 'network.log';
+
+const reverse = (device, port, to = port) => device.adb(['reverse', `tcp:${port}`, `tcp:${to}`]);
+
+/**
+ * Puts network.js between the app and its test server for one play, slow when the play is the «network» one.
+ * Null when the config has no `network`. `stop` gives the app its straight way back.
+ */
+const throughProxy = (device, { network, reversePorts: ports }, out, speed, start = startProxy) => {
+  if (!network) return null;
+  const proxy = start({ ports, log: path.join(out, NETWORK_LOG), slow: speed === 'network' ? slowOf(network) : null });
+  const straight = () => ports.forEach((port) => reverse(device, port));
+  try {
+    ports.forEach((port) => reverse(device, port, proxy.ports[port]));
+  } catch (error) {
+    straight();
+    proxy.stop();
+    throw error;
+  }
+  return { log: proxy.log, stop: () => { straight(); proxy.stop(); } };
+};
 
 const playOnce = (device, config, flow, out, speed) => {
   const { package: pkg } = config;
   fs.mkdirSync(out, { recursive: true });
   device.shell(`rm -f ${REMOTE_TRACE}`);
-  restart(device, config, flow);
-  device.adb(['shell', `perfetto --txt -c - -o ${REMOTE_TRACE} --background`], { input: traceConfig(pkg) });
-  sleep(2);
-  const steps = recordSteps(device, config, flow, out, speed);
-  device.shell('killall -TERM perfetto');
-  sleep(2);
-  const trace = path.join(out, TRACE);
-  device.adb(['pull', REMOTE_TRACE, trace]);
-  return { trace, steps };
+  // Before the app opens: a connection made straight to the server would stay quick, and uncounted.
+  const proxy = throughProxy(device, config, out, speed);
+  try {
+    restart(device, config, flow);
+    device.adb(['shell', `perfetto --txt -c - -o ${REMOTE_TRACE} --background`], { input: traceConfig(pkg) });
+    sleep(2);
+    const steps = recordSteps(device, config, flow, out, speed, proxy);
+    device.shell('killall -TERM perfetto');
+    sleep(2);
+    const trace = path.join(out, TRACE);
+    device.adb(['pull', REMOTE_TRACE, trace]);
+    return { trace, steps };
+  } finally {
+    proxy?.stop();
+  }
 };
 
 /** Plays the flow once with the animations off, so that a screen that never rests can be read and its taps remembered. */
@@ -302,7 +342,7 @@ const maestroLogin = (serial, config, flow, pkg = config.package, spawn = spawnS
 const signIn = (device, serial, config, flow, spawn = spawnSync) => {
   const { package: pkg, login } = config;
   device.shell('svc power stayon true; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
-  (config.reversePorts || []).forEach((port) => device.adb(['reverse', `tcp:${port}`, `tcp:${port}`]));
+  (config.reversePorts || []).forEach((port) => reverse(device, port));
   if (!login) return;
   // An install over the last build keeps the session, and a sign-in costs 40 s:
   // keep it when this tool left it, for this person. Any other one is somebody else's data.
@@ -400,7 +440,7 @@ const playSides = async (flowName, sides, { device: serial, app, runs: plays = S
   if (!flow) throw new Error(`No flow "${flowName}": ${Object.keys(config.flows).join(', ')}`);
   const simulator = ios.isSimulator(serial);
   if (!(Number(plays) >= 1)) throw new Error(`--runs ${plays} is not a number of plays`);
-  const speeds = simulator ? ['fast'] : readSpeeds(asked);
+  const speeds = simulator ? ['fast'] : readSpeeds(asked, slowOf(config.network));
   await takeTurn('measure');
   const session = simulator
     ? ios.prepareSimulator({ udid: serial, app, out: sides[0].out, config, flow, maestroLogin: (pkg) => maestroLogin(serial, config, flow, pkg) })
@@ -427,7 +467,7 @@ const playSides = async (flowName, sides, { device: serial, app, runs: plays = S
     const steps = speeds.flatMap((speed) => flow.steps.map(({ name }, index) => {
       const samples = mine(speed).map((steps_) => steps_[index]);
       const metrics = Object.keys(samples[0]).filter((key) => key !== 'name');
-      return { name: speed === 'slow' ? `${name} (slow)` : name, ...Object.fromEntries(metrics.map((key) => [key, samples.map((sample) => sample[key])])) };
+      return { name: `${name}${ROW[speed]}`, ...Object.fromEntries(metrics.map((key) => [key, samples.map((sample) => sample[key])])) };
     }));
     const loads = taken.filter((each) => each.side === side).map(({ load }) => load);
     const result = { flow: flowName, device: serial, build: path.resolve(side.build), sitting, loads, steps };
@@ -492,7 +532,7 @@ const filmFlow = async (flowName, { device: serial, apk, out, step, speeds }) =>
   console.log('Look at the .png beside each: a scroll that came before the screen was up scrolled the one before.');
 };
 
-const USAGE = 'usage: measure.js check | run <flow> --device S (--apk F | --before F --after F | --app DIR --js DIR) --out DIR [--runs N] [--speeds fast|slow] | noise <flow> --device S --apk F --out DIR | film <flow> --device S --apk F --out DIR [--step STEP] | compare BEFORE AFTER [--noise DIR] [--runs 3] | why RUN_DIR STEP';
+const USAGE = 'usage: measure.js check | run <flow> --device S (--apk F | --before F --after F | --app DIR --js DIR) --out DIR [--runs N] [--speeds fast|slow|network] | noise <flow> --device S --apk F --out DIR | film <flow> --device S --apk F --out DIR [--step STEP] | compare BEFORE AFTER [--noise DIR] [--runs 3] | why RUN_DIR STEP';
 
 const main = async ([command, ...argv]) => {
   const { rest, options } = parseArgs(argv);
@@ -517,4 +557,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { centreOf, createDevice, inBatches, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn };
+module.exports = { centreOf, createDevice, inBatches, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn, throughProxy };

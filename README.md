@@ -354,6 +354,15 @@ and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.confi
 - `film` (optional): `top` and `bottom`, as parts of the screen's height, between which a
   page with nothing drawn counts as blank (0.28 and 0.87: under a header, over a tab bar).
 - `reversePorts` are the computer's ports the app reaches as its own `localhost`.
+- `network` (optional, Android): `{ "roundTripMs": 300, "kbps": 1600 }`. With it the app
+  reaches `reversePorts` through `scripts/smooth/network.js`, which counts each step's
+  requests and bytes («requests», «net KB») on every play, and each flow is played a third
+  time, «(slow network)», with every answer held a round trip (a new connection one more)
+  and all of them together moving at `kbps` each way. Take the values from where the app's
+  people are, and say in the flow's page where they came from. `{}` counts and never
+  slows. The emulator's own `-netdelay` and `-netspeed` are not used: they shape its
+  Ethernet and cellular interfaces, and `adb reverse` goes through neither. Requests to
+  anything outside `reversePorts` are neither slowed nor counted.
 - A claim is a push of `refs/claims/smooth/*`: a `pre-push` hook that runs checks should skip
   a push that carries nothing else.
 - `pnpm smooth:measure check` says what is missing. Run it in the repo's CI.
