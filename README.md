@@ -324,7 +324,8 @@ and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.confi
 - `commands.server` goes in front of `pnpm smooth:measure run`, `noise` and `film` where a
   test server has to run beside them (Firebase emulators started around the command, a lock
   on a shared database): a command that runs the one it is handed and passes its arguments
-  on. Where starting that server is heavy work, start it with `pnpm smooth:turn measure --`
+  on. It starts only what the app needs to be measured (the servers and their data), never
+  a test suite or a watcher beside them: one such grew to 12.5 GB under a measurement. Where starting that server is heavy work, start it with `pnpm smooth:turn measure --`
   in front, so it waits for its turn too. (`commands.measure`, from before `noise` existed,
   stands for `pnpm smooth:measure run` with the server around it; it still works for `run`.)
 - `commands.buildJs` (optional) makes a build that differs from another only in its
@@ -356,6 +357,9 @@ and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.confi
   are what an agent types for the native build and for one checkout's JavaScript.
 - `film` (optional): `top` and `bottom`, as parts of the screen's height, between which a
   page with nothing drawn counts as blank (0.28 and 0.87: under a header, over a tab bar).
+- `memory` (optional): `{ "floorMb": 4096 }`. Before every play the tool reads the memory the
+  computer can still give (`MemAvailable`, Linux) and stops itself under that floor, with what
+  it started (its trace, proxy and driver) and nothing else. 4096 when left out; 0 never stops.
 - `reversePorts` are the computer's ports the app reaches as its own `localhost`.
 - `network` (optional, Android): `{ "roundTripMs": 300, "kbps": 1600 }`. With it the app
   reaches `reversePorts` through `scripts/smooth/network.js`, which counts each step's

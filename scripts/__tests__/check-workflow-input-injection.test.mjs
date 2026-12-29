@@ -144,3 +144,18 @@ test('a workflow the reader cannot parse fails closed, naming the file and line'
   assert.equal(r.status, 1);
   assert.match(r.stderr, /cannot read anchored\.yml: anchors, aliases and tags are not supported \(line \d+\)/);
 });
+
+test('a workflows folder that is not there fails: nothing was read, so nothing passed', () => {
+  const root = repo({ 'x.yml': interpolated }, { config: { workflowsDir: 'ci/wf' } });
+  fs.rmSync(path.join(root, 'ci/wf'), { recursive: true });
+  const moved = check(root);
+  assert.equal(moved.status, 1);
+  assert.match(moved.stderr, /no workflows folder at ci\/wf/);
+  assert.doesNotMatch(moved.stdout, /OK/);
+
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-injection-'));
+  spawnSync('git', ['init', '-q'], { cwd: bare });
+  assert.equal(check(bare).status, 1, 'the default folder too');
+  fs.mkdirSync(path.join(bare, '.github/workflows'), { recursive: true });
+  assert.equal(check(bare).status, 0, 'an empty one is a repo with nothing to check');
+});

@@ -2,10 +2,12 @@
 // these pin the reading of its recordings and what the repo's install command is handed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 
-const { centreIn, installWith, isSimulator, judgeSteps, longestMs, parseSamples, scrollTravel } = createRequire(import.meta.url)('../smooth/ios.js');
+const { centreIn, installWith, isSimulator, judgeSteps, longestMs, parseSamples, prepareSimulator, scrollTravel } = createRequire(import.meta.url)('../smooth/ios.js');
 
 test('a Simulator is told from an Android serial', () => {
   assert.equal(isSimulator('FDB90AD4-52AC-41C7-884E-76FB7B47AC7C'), true);
@@ -56,4 +58,81 @@ test('the app is installed by the repo\'s own command, told which app, Simulator
   assert.deepEqual([env.SMOOTH_APP, env.SMOOTH_UDID, env.SMOOTH_JS], [path.resolve('build/app'), 'UDID', path.resolve('build/js')]);
   assert.throws(() => installWith({}, { app: 'a', udid: 'u', js: 'j' }, exec), /no `ios\.install`/);
   assert.equal(given.length, 1);
+});
+
+// ----- the Simulator a measurement plays on: which JavaScript is in it, and who holds it -----
+
+/** A Simulator that writes down what was done to it. `shows` is the testID on screen once the app opens. */
+const fakeSimulator = ({ shows = 'home', config = {}, launchFails = false } = {}) => {
+  const did = [];
+  let drivers = 0;
+  const tools = {
+    createDriver: () => ({
+      start: () => { drivers += 1; did.push('driver on'); },
+      stop: () => { if (drivers > 0) drivers -= 1; did.push('driver off'); },
+      findAny: () => ({ testId: typeof shows === 'function' ? shows() : shows }),
+    }),
+    installWith: (_config, { js }) => did.push(`install ${js}`),
+    launch: () => { if (launchFails) throw new Error('the app did not open'); did.push('launch'); },
+  };
+  const session = prepareSimulator({
+    udid: 'A1B2C3D4-0000-1111-2222-333344445555', app: 'app', out: makeOut(), flow: { open: [{ waitFor: 'home' }] },
+    config: { package: 'com.example.app', login: { flow: 'login.yaml', signedOut: 'signin' }, ...config },
+    maestroLogin: (pkg) => { assert.equal(drivers, 0, 'two drivers cannot share a Simulator'); did.push(`sign in ${pkg}`); },
+  }, tools);
+  return { did, session, running: () => drivers };
+};
+const makeOut = () => fs.mkdtempSync(path.join(os.tmpdir(), 'smooth-ios-'));
+
+test('one build is installed once, and a pair played in turns is installed again for every play', () => {
+  const { did, session } = fakeSimulator();
+  session.use('js-before');
+  session.use('js-before');
+  assert.deepEqual(did, ['install js-before', 'driver on', 'launch'], 'the same JavaScript is left as it is');
+
+  did.length = 0;
+  session.use('js-after', true);
+  session.use('js-before', true);
+  session.use('js-before', true);
+  assert.deepEqual(did.filter((each) => each.startsWith('install')), ['install js-after', 'install js-before', 'install js-before'], 'both sides pay for an install');
+  assert.deepEqual(did.slice(0, 4), ['driver off', 'install js-after', 'driver on', 'launch'], 'the driver lets go of the app before it is replaced');
+});
+
+test('another JavaScript replaces the one installed, with one driver at a time', () => {
+  const { did, session, running } = fakeSimulator();
+  session.use('js-before');
+  session.use('js-after');
+  assert.deepEqual(did, ['install js-before', 'driver on', 'launch', 'driver off', 'install js-after', 'driver on', 'launch']);
+  assert.equal(running(), 1);
+  session.stop();
+  assert.equal(running(), 0);
+});
+
+test('a signed-out app is signed in with the driver out of the way, under the name the Simulator knows it by', () => {
+  const { did, session, running } = fakeSimulator({ shows: 'signin', config: { ios: { install: 'x', package: 'com.example.app.ios' } } });
+  session.use('js');
+  assert.deepEqual(did, ['install js', 'driver on', 'launch', 'driver off', 'sign in com.example.app.ios', 'driver on']);
+  assert.equal(running(), 1, 'and it is ready to play');
+});
+
+test('an app with no sign-in screen is played as it opens', () => {
+  const { did, session } = fakeSimulator({ shows: 'signin', config: { login: undefined } });
+  session.use('js');
+  assert.deepEqual(did, ['install js', 'driver on', 'launch']);
+});
+
+test('an app that does not open leaves no driver behind, and the next build is installed afresh', () => {
+  const broken = fakeSimulator({ launchFails: true });
+  assert.throws(() => broken.session.use('js'), /did not open/);
+  assert.equal(broken.running(), 0);
+
+  let fails = true;
+  const { did, session, running } = fakeSimulator({ shows: () => { if (fails) throw new Error('nothing on screen'); return 'home'; } });
+  assert.throws(() => session.use('js'), /nothing on screen/);
+  assert.equal(running(), 0);
+  fails = false;
+  did.length = 0;
+  session.use('js');
+  assert.deepEqual(did, ['install js', 'driver on', 'launch'], 'a build that never got to play is not taken for installed');
+  assert.equal(running(), 1);
 });
