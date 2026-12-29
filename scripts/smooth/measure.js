@@ -451,6 +451,57 @@ const sidesOf = ({ apk, js, before, after, out }, simulator) => {
   return single ? [{ name: null, build: single, out }] : [];
 };
 
+/** Under this much available memory a measurement stops: `memory.floorMb` in the config, 0 for never. */
+const MEMORY_FLOOR_MB = 4096;
+
+/** What the computer can still give, in MB; null where nothing says (not Linux). */
+const availableMb = (read = () => fs.readFileSync('/proc/meminfo', 'utf8')) => {
+  try {
+    const kb = read().match(/^MemAvailable:\s+(\d+) kB/m);
+    return kb ? Math.round(Number(kb[1]) / 1024) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Why the next play must not start, or null. Memory free at the boot says nothing about an hour later: a test
+ * server beside one measurement grew to 12.5 GB while it played, and the computer came within 3 GB of closing
+ * every session on it (2026-12-29).
+ */
+const memoryProblem = (floorMb = MEMORY_FLOOR_MB, available = availableMb()) => {
+  if (available === null || !(floorMb > 0) || available >= floorMb) return null;
+  return [
+    `Stopped before the next play: ${available} MB of memory available, under the floor of ${floorMb} MB (\`memory.floorMb\` in the config).`,
+    'This tool has stopped what it started: its trace, its proxy, its driver. The emulator, the display and the test server are yours:',
+    'stop the ones you started, see what grew (`ps -eo rss,args --sort=-rss | head`), and measure again. The plays so far are kept, with no result.',
+  ].join('\n');
+};
+
+/**
+ * Plays everything in its order on a session, looking at the memory before each play, and lets go of the session
+ * whatever happens. Hands back what was recorded.
+ */
+const playAll = async (order, session, { plays, both, floorMb, short = memoryProblem, log = console.log }) => {
+  const taken = [];
+  try {
+    for (const { speed, side, play } of order) {
+      const problem = short(floorMb);
+      if (problem) throw new Error(problem);
+      // With two sides every play begins with an install, so both pay the same for it.
+      session.use(side.build, both);
+      const load = loadPerCore();
+      log(`${side.name ? `${side.name}, ` : ''}${speed} run ${play} of ${plays}${load > BUSY_LOAD ? ' (this computer is busy: `compare` will not judge its times)' : ''}`);
+      const recording = await session.play(path.join(side.out, `${speed}-${play}`), speed);
+      // Work that began under the play counts as much as what was there before it.
+      taken.push({ side, speed, recording, load: Math.max(load, loadPerCore()) });
+    }
+  } finally {
+    session.stop();
+  }
+  return taken;
+};
+
 /** Plays every side and leaves each one's result.json. */
 const playSides = async (flowName, sides, { device: serial, app, runs: plays = String(RUNS), speeds: asked }) => {
   const config = loadConfig();
@@ -460,24 +511,14 @@ const playSides = async (flowName, sides, { device: serial, app, runs: plays = S
   if (!(Number(plays) >= 1)) throw new Error(`--runs ${plays} is not a number of plays`);
   const speeds = simulator ? ['fast'] : readSpeeds(asked, slowOf(config.network));
   await takeTurn('measure');
+  const free = availableMb();
+  console.log(free === null
+    ? 'Memory cannot be read on this computer, so nothing watches it.'
+    : `${free} MB of memory available; a play starts only with ${config.memory?.floorMb ?? MEMORY_FLOOR_MB} MB or more. This tool starts a trace on the device${config.network ? ', a proxy' : ''} and nothing else: the emulator and any test server are whoever started them's.`);
   const session = simulator
     ? ios.prepareSimulator({ udid: serial, app, out: sides[0].out, config, flow, maestroLogin: (pkg) => maestroLogin(serial, config, flow, pkg) })
     : prepareAndroid({ serial, config, flow });
-  const order = playsOf(speeds, Number(plays), sides);
-  const taken = [];
-  try {
-    for (const { speed, side, play } of order) {
-      // With two sides every play begins with an install, so both pay the same for it.
-      session.use(side.build, sides.length > 1);
-      const load = loadPerCore();
-      console.log(`${side.name ? `${side.name}, ` : ''}${speed} run ${play} of ${plays}${load > BUSY_LOAD ? ' (this computer is busy: `compare` will not judge its times)' : ''}`);
-      const recording = await session.play(path.join(side.out, `${speed}-${play}`), speed);
-      // Work that began under the play counts as much as what was there before it.
-      taken.push({ side, speed, recording, load: Math.max(load, loadPerCore()) });
-    }
-  } finally {
-    session.stop();
-  }
+  const taken = await playAll(playsOf(speeds, Number(plays), sides), session, { plays, both: sides.length > 1, floorMb: config.memory?.floorMb });
   const read = await inBatches(taken, READERS, ({ recording }) => (simulator ? ios.analyse(recording) : analyse(recording)));
   const sitting = `${new Date().toISOString()} ${process.pid}`;
   return sides.map((side) => {
@@ -575,4 +616,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { centreOf, createDevice, inBatches, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn, throughProxy, untilQuiet };
+module.exports = { availableMb, centreOf, createDevice, inBatches, install, parseArgs, memoryProblem, pidOf, playAll, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn, throughProxy, untilQuiet };

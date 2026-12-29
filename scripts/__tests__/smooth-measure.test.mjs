@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const MEASURE = require.resolve('../smooth/measure.js');
-const { createDevice, inBatches, install, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn } = require(MEASURE);
+const { availableMb, createDevice, inBatches, install, memoryProblem, pidOf, playAll, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn } = require(MEASURE);
 
 const PKG = 'com.example.app';
 const EMULATOR = 'emulator-5554';
@@ -384,4 +384,54 @@ test('compare reads the noise check kept beside the two, wants five plays, and t
   const [old, older] = [result('old/before', [40, 44, 50]), result('old/after', [1, 2, 1])];
   assert.match(compare(old, older).stderr, /Fewer than 5 plays[^]*--runs 3/);
   assert.match(compare(old, older, '--runs', '3').stdout, /s +44→1 \+[^]*one time in ten/);
+});
+
+// ----- memory: free at the boot is not free an hour later -----
+
+test('the memory the computer can still give is read, and where nothing says it is not guessed', () => {
+  assert.equal(availableMb(() => 'MemTotal:       31932516 kB\nMemFree:  100 kB\nMemAvailable:   16737260 kB\n'), 16345);
+  assert.equal(availableMb(() => 'Pages free: 1234.'), null);
+  assert.equal(availableMb(() => { throw new Error('ENOENT'); }), null);
+});
+
+test('a play starts only over the floor, which the config sets and 0 turns off', () => {
+  assert.equal(memoryProblem(undefined, 4096), null);
+  assert.match(memoryProblem(undefined, 4095), /4095 MB of memory available, under the floor of 4096 MB/);
+  assert.match(memoryProblem(8000, 7000), /under the floor of 8000 MB/);
+  assert.equal(memoryProblem(0, 10), null);
+  assert.equal(memoryProblem(4096, null), null, 'a computer that cannot say is not stopped');
+  assert.match(memoryProblem(4096, 100), /stop the ones you started/, 'it says whose the rest is');
+});
+
+const sitting = (available) => {
+  const did = [];
+  let looks = 0;
+  const fake = {
+    use: (build, again) => did.push(`use ${build}${again ? ' again' : ''}`),
+    play: async (dir, speed) => { did.push(`play ${path.basename(dir)}`); return { dir, speed }; },
+    stop: () => did.push('stop'),
+  };
+  const short = (floorMb) => memoryProblem(floorMb, available[Math.min(looks++, available.length - 1)]);
+  return { did, fake, short };
+};
+const pair = [{ name: 'before', build: 'a.apk', out: 'out/before' }, { name: 'after', build: 'b.apk', out: 'out/after' }];
+
+test('with memory to spare every play is played in its order, and the session is let go at the end', async () => {
+  const { did, fake, short } = sitting([9000]);
+  const taken = await playAll(playsOf(['fast'], 2, pair), fake, { plays: 2, both: true, short, log: () => {} });
+  assert.deepEqual(did, ['use a.apk again', 'play fast-1', 'use b.apk again', 'play fast-1', 'use a.apk again', 'play fast-2', 'use b.apk again', 'play fast-2', 'stop']);
+  assert.deepEqual(taken.map(({ side, speed }) => [side.name, speed]), [['before', 'fast'], ['after', 'fast'], ['before', 'fast'], ['after', 'fast']]);
+});
+
+test('memory that runs short halfway stops before the next play, with nothing more installed and the session let go', async () => {
+  const { did, fake, short } = sitting([9000, 9000, 3000]);
+  await assert.rejects(playAll(playsOf(['fast'], 2, pair), fake, { plays: 2, both: true, floorMb: 4096, short, log: () => {} }), /Stopped before the next play: 3000 MB/);
+  assert.deepEqual(did, ['use a.apk again', 'play fast-1', 'use b.apk again', 'play fast-1', 'stop']);
+});
+
+test('a play that fails lets go of the session too', async () => {
+  const { did, fake, short } = sitting([9000]);
+  fake.play = async () => { throw new Error('the app crashed'); };
+  await assert.rejects(playAll(playsOf(['fast'], 1, pair), fake, { plays: 1, both: true, short, log: () => {} }), /crashed/);
+  assert.deepEqual(did, ['use a.apk again', 'stop']);
 });
