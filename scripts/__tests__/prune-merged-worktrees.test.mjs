@@ -93,3 +93,45 @@ test('a worktree outside the worktrees dir is never touched', () => {
   assert.ok(fs.existsSync(outside));
   assert.doesNotMatch(r.stdout, /sibling/);
 });
+
+test('a status that cannot be read keeps the worktree', () => {
+  const f = fixture();
+  // The worktree's link to the repo is gone: `git status` fails there, and nothing says it is clean.
+  const gitFile = path.join(f.merged, '.git');
+  const link = fs.readFileSync(gitFile, 'utf8');
+  fs.writeFileSync(gitFile, 'gitdir: /nowhere\n');
+  const r = prune(f.root, '--apply');
+  fs.writeFileSync(gitFile, link);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /KEEP\s+merged\s.*status unreadable/);
+  assert.ok(fs.existsSync(path.join(f.merged, 'merged.txt')));
+});
+
+test('edits inside a submodule keep the worktree, even where the config tells status to ignore them', () => {
+  const f = fixture();
+  const lib = path.join(path.dirname(f.root), 'lib');
+  fs.mkdirSync(lib);
+  git(lib, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(lib, 'lib.txt'), 'x\n');
+  git(lib, 'add', '.');
+  git(lib, 'commit', '-q', '-m', 'lib');
+  const wt = path.join(f.root, '.claude/worktrees/sub');
+  git(f.root, 'worktree', 'add', '-q', '-b', 'feat/sub', wt, 'origin/develop');
+  git(wt, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib');
+  git(wt, 'commit', '-q', '-m', 'sub');
+  git(f.root, 'merge', '-q', '--no-ff', '-m', 'm3', 'feat/sub');
+  git(f.root, 'push', '-q', 'origin', 'develop');
+  git(f.root, 'config', 'submodule.lib.ignore', 'all');
+  fs.writeFileSync(path.join(wt, 'lib/lib.txt'), 'edited, never committed\n');
+  assert.equal(git(wt, 'status', '--porcelain'), '', 'a plain status calls it clean');
+
+  const r = prune(f.root, '--apply');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /KEEP\s+sub\s.*uncommitted/);
+  assert.equal(fs.readFileSync(path.join(wt, 'lib/lib.txt'), 'utf8'), 'edited, never committed\n');
+
+  git(path.join(wt, 'lib'), 'checkout', '-q', '--', 'lib.txt');
+  const again = prune(f.root, '--apply');
+  assert.match(again.stdout, /REMOVED\s+sub\s/, 'clean, it goes, submodule and all');
+  assert.ok(!fs.existsSync(wt));
+});

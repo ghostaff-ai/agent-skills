@@ -52,7 +52,10 @@ while read -r wt br; do
   # one, which reads as "clean" and removes the worktree. A worktree busy with a
   # concurrent git operation is exactly when that misfires, and exactly when it
   # has work to lose.
-  if ! status=$(git -C "$wt" status --porcelain 2>/dev/null); then
+  # `--ignore-submodules=none` because the `rm -rf` below runs when git refuses
+  # over a submodule: with `submodule.<name>.ignore = all` in the config, a plain
+  # status calls a submodule with edits in it clean, and they would go with it.
+  if ! status=$(git -C "$wt" status --porcelain --ignore-submodules=none 2>/dev/null); then
     printf 'KEEP     %-46s %s (status unreadable — refusing to guess)\n' "$name" "$short"
     dirty=$((dirty + 1))
     continue

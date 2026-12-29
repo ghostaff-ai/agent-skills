@@ -299,13 +299,13 @@ const installWith = ({ ios }, { app, udid, js }, exec = execFileSync) => {
  * A Simulator that plays the JavaScript it is handed: `use` installs the app with it, and signs in if
  * nobody is. The app is `ios.package` where its name differs from Android's.
  */
-const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }) => {
+const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools = { createDriver, installWith, launch }) => {
   const pkg = config.ios?.package ?? config.package;
   const signedOut = config.login?.signedOut;
   const work = path.join(os.tmpdir(), `smooth-driver-${os.userInfo().uid}`);
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(out, { recursive: true });
-  const driver = createDriver(udid, pkg, work);
+  const driver = tools.createDriver(udid, pkg, work);
   let installed = null;
   let running = false;
   const stop = () => {
@@ -316,12 +316,12 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }) => {
     if (!again && installed === js) return;
     // The driver holds the app it was started with.
     if (running) stop();
-    installWith(config, { app, udid, js });
+    tools.installWith(config, { app, udid, js });
     installed = js;
     driver.start();
     running = true;
     try {
-      launch(udid, pkg);
+      tools.launch(udid, pkg);
       // An app with no sign-in, or one that also opens for guests, has no such screen: it is played as it opens.
       if (signedOut && driver.findAny([signedOut, flow.open[0].waitFor], 60).testId === signedOut) {
         // Two drivers cannot share a Simulator.
@@ -332,6 +332,8 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }) => {
       }
     } catch (error) {
       stop();
+      // Not ready to play: the next `use` of this same JavaScript starts over.
+      installed = null;
       throw error;
     }
   };

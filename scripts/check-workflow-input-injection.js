@@ -67,7 +67,12 @@ function settings(root) {
   };
 }
 
-const workflowFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort() : []);
+/** A folder that is not there is a wrong path, not a repo with nothing to check: the gate says no. */
+class MissingWorkflowsError extends Error {}
+const workflowFiles = (dir) => {
+  if (!fs.existsSync(dir)) throw new MissingWorkflowsError(dir);
+  return fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort();
+};
 
 /** The code a step runs: its `run:`, or the `script:` of actions/github-script. */
 function stepCode(step) {
@@ -122,6 +127,12 @@ function main(argv = process.argv.slice(2), { root = repoRoot(), stdout = proces
   try {
     hits = findings(workflowsDir);
   } catch (err) {
+    if (err instanceof MissingWorkflowsError) {
+      stderr.write(`check-workflow-input-injection: no workflows folder at ${path.relative(root, err.message) || err.message}\n`
+        + 'Nothing was checked. Set `workflowInjection.workflowsDir` in .agents/checks.config.json to where\n'
+        + 'the workflows are, or do not run this check in a repo that has none.\n');
+      return 1;
+    }
     if (!(err instanceof YamlSubsetError)) throw err;
     stderr.write(`check-workflow-input-injection: cannot read ${err.message}\n`
       + 'The check reads a YAML subset and refuses what it does not understand (anchors,\n'
