@@ -218,6 +218,12 @@ one made-up network, compared only with itself. «requests» and «net KB» are 
 every row, and they are the cause to look for when that wait is long: each request one
 after another costs a round trip. Only what goes through `reversePorts` is slowed and
 counted: a request to anywhere else is not in it. `--speeds network` plays that row alone.
+A slow-network step lasts until the wire has been quiet for a second (30 more at most),
+so its frames and JavaScript are counted over a longer stretch than the other rows': one
+more reason to compare it only with itself. A «–» under «wait ms» there means the screen
+showed what the app had kept and waited for nothing: read «net KB» for what it then
+fetched behind it. And what an app keeps on the device (photos, a cache) outlives a
+fresh start, so the first play of a sitting downloads what the others find kept.
 
 ## 5. Find the cause
 

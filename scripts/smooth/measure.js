@@ -235,6 +235,9 @@ const recordSteps = (device, { package: pkg, ready }, flow, out, speed, proxy = 
     const at = Date.now();
     const start = Number(device.shell(`cat /proc/uptime; ${command}`).split(' ')[0]);
     sleep(step.seconds);
+    // On the slow network a step is over when what it asked for has arrived: cut at its seconds, a chat's 2.5 MB
+    // read as 473 KB and its wait as none (the first play on an emulator, 2026-12-29).
+    if (proxy?.slow && untilQuiet(proxy.log) >= PATIENCE) console.error(`${step.name}: still on the network ${PATIENCE} s after its ${step.seconds}; its requests and bytes are cut there`);
     const end = Number(device.shell('cat /proc/uptime').split(' ')[0]);
     const until = Date.now();
     fs.writeFileSync(path.join(out, `${step.name}.png`), device.adb(['exec-out', 'screencap -p'], { encoding: 'buffer' }));
@@ -259,6 +262,20 @@ const restart = (device, { package: pkg }, flow) => {
 
 const TRACE = 'trace.pftrace';
 const NETWORK_LOG = 'network.log';
+/** The most seconds a slow-network step is given past its own, for what it asked to arrive. */
+const PATIENCE = 30;
+
+/** Waits until nothing has passed through the proxy for a second. Answers the seconds it took, PATIENCE at most. */
+const untilQuiet = (log, pause = sleep) => {
+  let size = fs.statSync(log).size;
+  for (let waited = 1; waited <= PATIENCE; waited += 1) {
+    pause(1);
+    const now = fs.statSync(log).size;
+    if (now === size) return waited;
+    size = now;
+  }
+  return PATIENCE;
+};
 
 const reverse = (device, port, to = port) => device.adb(['reverse', `tcp:${port}`, `tcp:${to}`]);
 
@@ -268,7 +285,8 @@ const reverse = (device, port, to = port) => device.adb(['reverse', `tcp:${port}
  */
 const throughProxy = (device, { network, reversePorts: ports }, out, speed, start = startProxy) => {
   if (!network) return null;
-  const proxy = start({ ports, log: path.join(out, NETWORK_LOG), slow: speed === 'network' ? slowOf(network) : null });
+  const slow = speed === 'network' ? slowOf(network) : null;
+  const proxy = start({ ports, log: path.join(out, NETWORK_LOG), slow });
   const straight = () => ports.forEach((port) => reverse(device, port));
   try {
     ports.forEach((port) => reverse(device, port, proxy.ports[port]));
@@ -277,7 +295,7 @@ const throughProxy = (device, { network, reversePorts: ports }, out, speed, star
     proxy.stop();
     throw error;
   }
-  return { log: proxy.log, stop: () => { straight(); proxy.stop(); } };
+  return { log: proxy.log, slow: Boolean(slow), stop: () => { straight(); proxy.stop(); } };
 };
 
 const playOnce = (device, config, flow, out, speed) => {
@@ -557,4 +575,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { centreOf, createDevice, inBatches, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn, throughProxy };
+module.exports = { centreOf, createDevice, inBatches, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn, throughProxy, untilQuiet };

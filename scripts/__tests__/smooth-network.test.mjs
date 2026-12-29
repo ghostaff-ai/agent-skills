@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { countsOf, isRequestLine, serve, slowOf, startProxy } = require('../smooth/network.js');
-const { recordSteps, throughProxy } = require('../smooth/measure.js');
+const { recordSteps, throughProxy, untilQuiet } = require('../smooth/measure.js');
 const { readSpeeds } = require('../smooth/slow.js');
 const { compare, table } = require('../smooth/compare.js');
 const { problemsOf } = require('../smooth/config.js');
@@ -133,6 +133,19 @@ test('a play goes through the proxy only where the config has a network, slow on
   throughProxy(device, config, '/out', 'network', fakeStart);
   assert.deepEqual(started[0].slow, { roundTripMs: 300, kbps: 1600 });
   assert.equal(started[0].log, path.join('/out', 'network.log'));
+  assert.equal(throughProxy(device, config, '/out', 'network', fakeStart).slow, true);
+  assert.equal(throughProxy(device, config, '/out', 'slow', fakeStart).slow, false, 'a slow phone is not a slow network');
+});
+
+test('a slow-network step ends when the wire has been quiet for a second, and is not waited for for ever', (t) => {
+  const log = path.join(scratch(t), 'network.log');
+  writeFileSync(log, 'ports {}\n');
+  let seconds = 0;
+  // An answer that keeps arriving for three seconds, then nothing.
+  const arriving = () => { seconds += 1; if (seconds <= 3) writeFileSync(log, `${seconds} d 4096\n`, { flag: 'a' }); };
+  assert.equal(untilQuiet(log, arriving), 4);
+  const never = () => writeFileSync(log, '1 d 1\n', { flag: 'a' });
+  assert.equal(untilQuiet(log, never), 30);
 });
 
 test('each step of a play carries its requests and bytes, by this computer\'s clock', (t) => {
