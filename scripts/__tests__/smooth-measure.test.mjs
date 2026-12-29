@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const MEASURE = require.resolve('../smooth/measure.js');
-const { createDevice, install, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn } = require(MEASURE);
+const { createDevice, inBatches, install, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn } = require(MEASURE);
 
 const PKG = 'com.example.app';
 const EMULATOR = 'emulator-5554';
@@ -163,6 +163,19 @@ test('the plays go before, after, before, after, one speed and then the other', 
   const order = playsOf(['fast', 'slow'], 2, ['before', 'after']).map(({ speed, side, play }) => `${side} ${speed}-${play}`);
   assert.deepEqual(order, ['before fast-1', 'after fast-1', 'before fast-2', 'after fast-2', 'before slow-1', 'after slow-1', 'before slow-2', 'after slow-2']);
   assert.equal(playsOf(['fast'], 5, ['only']).length, 5);
+});
+
+test('the recordings are read a few at a time, and come back in the order they were played', async () => {
+  let reading = 0;
+  let most = 0;
+  const read = async (n) => {
+    most = Math.max(most, (reading += 1));
+    await new Promise((resolve) => setTimeout(resolve, 5 - n));
+    reading -= 1;
+    return n * 10;
+  };
+  assert.deepEqual(await inBatches([1, 2, 3, 4, 5], 2, read), [10, 20, 30, 40, 50]);
+  assert.equal(most, 2);
 });
 
 test('one build goes where it was asked, two go to before and after, and half a pair is refused', () => {

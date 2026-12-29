@@ -372,6 +372,14 @@ const prepareAndroid = ({ serial, config, flow }, tools = { createDevice, instal
   return { use, play: (dir, speed) => playOnce(current, config, flow, dir, speed), stop: () => {} };
 };
 
+/** Each recording is read by a program that holds it whole in memory: twenty at once would fill the computer. */
+const READERS = 4;
+const inBatches = async (items, size, work) => {
+  const done = [];
+  for (let at = 0; at < items.length; at += size) done.push(...await Promise.all(items.slice(at, at + size).map(work)));
+  return done;
+};
+
 /** The order of the plays: each speed whole, and inside it the sides in turns, so the computer's moods fall on all of them. */
 const playsOf = (speeds, plays, sides) =>
   speeds.flatMap((speed) => Array.from({ length: plays }, (_, index) => sides.map((side) => ({ speed, side, play: index + 1 }))).flat());
@@ -412,7 +420,7 @@ const playSides = async (flowName, sides, { device: serial, app, runs: plays = S
   } finally {
     session.stop();
   }
-  const read = await Promise.all(taken.map(({ recording }) => (simulator ? ios.analyse(recording) : analyse(recording))));
+  const read = await inBatches(taken, READERS, ({ recording }) => (simulator ? ios.analyse(recording) : analyse(recording)));
   const sitting = `${new Date().toISOString()} ${process.pid}`;
   return sides.map((side) => {
     const mine = (speed) => taken.flatMap((each, index) => (each.side === side && each.speed === speed ? [read[index]] : []));
@@ -507,4 +515,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { centreOf, createDevice, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn };
+module.exports = { centreOf, createDevice, inBatches, install, parseArgs, pidOf, playsOf, prepareAndroid, readyAt, recordSteps, sidesOf, signIn };

@@ -125,6 +125,11 @@ pnpm smooth:turn work -- <the repo's typecheck, tests or build>
 pnpm smooth:turn measure -- <anything else that must run alone>
 ```
 
+The queue counts turns, not memory. An emulator with its test server takes 6 to 8 GB:
+look at `free -g` before booting one. Beside another session's render and a language
+model, one such boot ran the computer out of memory, and the kernel closed the desktop
+and the databases of every repo (2026-12-29).
+
 A script of your own that taps by position checks first who is signed in and which
 screen is up: one spent seven minutes tapping in another agent's data.
 
