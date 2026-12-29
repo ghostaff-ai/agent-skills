@@ -65,6 +65,9 @@ On `go` (or an explicit choice), start immediately. No "shall I begin?".
 
 - Work in a **git worktree**, branched from the repo's base branch.
 - Test-first, via the repo's TDD skill.
+- A change that adds or changes a screen, a list or a read, in an app with
+  `.agents/smooth.config.json`: read `smooth-app`'s `built-fast.md` first (beside its
+  `SKILL.md`), the causes of slowness already measured there, and hand it to the reviewer below.
 - In a worktree the PR is the review surface, so commit freely — do not wait for the user.
 - **Push once.** Commit locally as often as you like; push when the branch is ready. Where
   CI sets `cancel-in-progress`, every intermediate push burns a runner slot and cancels its

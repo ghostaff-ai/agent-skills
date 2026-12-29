@@ -311,6 +311,10 @@ that did not help. Do not spend a third.
   plain words, what was tried and dropped, what still costs most, «To decide».
   A pass that changed nothing writes the same page with one column of numbers and
   «What to fix first».
+- A cause that is not in [built-fast.md](built-fast.md) yet, or a fix that did not help, also
+  goes there, in one or two lines with its numbers and no name from this app: it is what
+  whoever builds the next screen reads, in every repo. It lives in agent-skills, so that
+  line is a pull request there, under `component:SmoothTool`.
 - `pnpm smooth:claim release <flow>` and every `component:` you took. Stop your
   device.
 - Report the table in plain words. The emulator's or Simulator's numbers and films
