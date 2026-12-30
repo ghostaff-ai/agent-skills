@@ -240,3 +240,25 @@ test('a submodule that cannot be read keeps the worktree', () => {
   assert.match(r.stdout, /KEEP\s+sub\s.*submodules unreadable/);
   assert.ok(fs.existsSync(path.join(wt, 'lib/lib.txt')));
 });
+
+test('a commit made with no branch in a submodule, which the merged branch records, keeps the worktree until it is pushed', () => {
+  const f = fixture();
+  const wt = withSubmodule(f);
+  const lib = path.join(wt, 'lib');
+  git(lib, 'checkout', '-q', '--detach');
+  fs.writeFileSync(path.join(lib, 'lib.txt'), 'work\n');
+  git(lib, 'commit', '-q', '-am', 'on no branch');
+  git(wt, 'commit', '-q', '-am', 'record it');
+  git(f.root, 'merge', '-q', '--no-ff', '-m', 'm4', 'feat/sub');
+  git(f.root, 'push', '-q', 'origin', 'develop');
+  assert.equal(git(wt, 'status', '--porcelain', '--ignore-submodules=none'), '', 'status calls it clean');
+
+  const r = prune(f.root, '--apply');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /KEEP\s+sub\s.*unpushed commits or a stash/);
+  assert.equal(git(lib, 'log', '-1', '--format=%s'), 'on no branch');
+
+  git(lib, 'push', '-q', 'origin', 'HEAD:refs/heads/shared');
+  assert.match(prune(f.root, '--apply').stdout, /REMOVED\s+sub\s/, 'pushed, it goes');
+  assert.ok(!fs.existsSync(wt));
+});
