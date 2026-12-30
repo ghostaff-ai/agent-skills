@@ -61,6 +61,9 @@ function probeEnv(env) {
   delete out.VITEST;
   delete out.FUNCTIONS_EMULATOR;
   if (!out.GCLOUD_PROJECT) out.GCLOUD_PROJECT = 'functions-memory-probe';
+  // macOS only: its malloc keeps large freed blocks in a cache that RSS still counts,
+  // so garbage would read as loaded memory.
+  out.MallocLargeCache = '0';
   return out;
 }
 

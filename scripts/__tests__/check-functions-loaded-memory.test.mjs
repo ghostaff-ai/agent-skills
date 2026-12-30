@@ -43,6 +43,7 @@ test('the probe environment is production: test and emulator switches off, a pro
   assert.equal(env.PATH, '/bin');
   assert.ok(env.GCLOUD_PROJECT);
   assert.equal(probeEnv({ GCLOUD_PROJECT: 'p' }).GCLOUD_PROJECT, 'p');
+  assert.equal(env.MallocLargeCache, '0', 'macOS malloc must not keep freed blocks in RSS');
 });
 
 test('median takes the middle sample, and the mean of the middle two', () => {
