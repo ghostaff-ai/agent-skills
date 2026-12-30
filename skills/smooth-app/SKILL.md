@@ -169,10 +169,12 @@ version's JavaScript. Use a Simulator of your own, in the language the repo's si
 flow expects. Then `--app <dir with the .app> --js <dir with the JavaScript>` in place
 of `--apk`, or `--app … --before <js dir> --after <js dir>`.
 
-This part was written on one repo's Mac and has been made to read its paths and the
-app's name from the config since, with no Mac to run it on: **the first pass on a Mac
-runs it once on a flow already measured, and fixes here what does not hold**, before
-believing its numbers. A Simulator cannot play `launch`, `link` or `key` yet.
+It was run again on a Mac on 2026-12-29, ten plays in a row of a flow of nine steps. A
+Simulator plays `link` and `KEYCODE_BACK` (it taps the app's back button, `ios.back` in the
+config), and cannot play `launch` or another `key` yet.
+
+**Boot it inside the measuring turn, never before**: one left booted while its measurement
+waited in the queue took a 12-core Mac to a load of 356 and slowed everybody's tests.
 
 ## 4. Measure
 

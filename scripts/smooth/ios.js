@@ -15,7 +15,7 @@
  * flow reads the whole screen before and after each command, and that reading
  * runs on the app's main thread, inside what is being measured.
  */
-const { execFileSync, spawn } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -31,14 +31,16 @@ const REST_NS = 4e6;
 const sleep = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
 const isSimulator = (device) => /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(device ?? '');
 
-/** Centre of the first element on screen with this testID in a driver hierarchy, or null. */
-const centreIn = (element, testId, screen) => {
+const hasTestId = (testId) => ({ identifier }) => identifier === testId;
+
+/** Centre of the first element on screen that `is` the one, in a driver hierarchy, or null. */
+const centreIn = (element, is, screen) => {
   const { X, Y, Width, Height } = element.frame ?? {};
   const centre = [X + Width / 2, Y + Height / 2];
   const shown = Width > 0 && Height > 0 && centre[0] > 0 && centre[0] < screen.width && centre[1] > 0 && centre[1] < screen.height;
-  if (element.identifier === testId && shown) return centre;
+  if (is(element) && shown) return centre;
   for (const child of element.children ?? []) {
-    const found = centreIn(child, testId, screen);
+    const found = centreIn(child, is, screen);
     if (found) return found;
   }
   return null;
@@ -51,7 +53,33 @@ const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encodin
 /** Where each pass of a `scroll` starts and ends, as parts of the height: down, or up when negative (a chat is read upwards). */
 const scrollTravel = (times) => ({ from: times > 0 ? 0.75 : 0.3, to: times > 0 ? 0.3 : 0.75, times: Math.abs(times) });
 
-const createDriver = (udid, pkg, workDir) => {
+/** Android's back button, which an iPhone does not have: there it is the app's own, by its testID or by what VoiceOver reads. */
+const BACK = 'KEYCODE_BACK';
+const isBack = (names) => ({ identifier, label }) => [names].flat().some((name) => name === identifier || name === label);
+
+/**
+ * iOS asks «Open in …?» the first time a link opens an app, and nobody is there to answer.
+ * This is where it keeps the answer: who opens the link, the link's scheme, and the app allowed.
+ */
+const linkApproval = (link, pkg) => [
+  'defaults', 'write', 'com.apple.launchservices.schemeapproval',
+  `com.apple.CoreSimulator.CoreSimulatorBridge-->${link.split(':')[0]}`, '-string', pkg,
+];
+
+/**
+ * The driver, unpacked anew each time it starts. Every day macOS deletes from the temp folder what is
+ * older than three days, and these files keep the dates of their build: a copy from before is found half gone.
+ */
+const unpackDriver = (jar, workDir) => {
+  const products = path.join(workDir, 'driver-iPhoneSimulator');
+  fs.rmSync(products, { recursive: true, force: true });
+  execFileSync('unzip', ['-qo', jar, 'driver-iPhoneSimulator/*', '-d', workDir]);
+  const built = path.join(products, 'Debug-iphonesimulator');
+  fs.readdirSync(built).filter((name) => name.endsWith('.zip')).forEach((name) => execFileSync('unzip', ['-qo', name], { cwd: built }));
+  return products;
+};
+
+const createDriver = (udid, pkg, workDir, back) => {
   const call = (endpoint, body) => {
     const post = body ? ['-X', 'POST', '-H', 'Content-Type: application/json', '-d', JSON.stringify(body)] : [];
     return execFileSync('curl', ['-sS', '--fail', '-m', '30', ...post, `http://127.0.0.1:${DRIVER_PORT}/${endpoint}`], {
@@ -70,12 +98,7 @@ const createDriver = (udid, pkg, workDir) => {
 
   const start = () => {
     if (answers()) throw new Error(`Port ${DRIVER_PORT} is taken: another measurement is running on this computer`);
-    const products = path.join(workDir, 'driver-iPhoneSimulator');
-    if (!fs.existsSync(products)) {
-      execFileSync('unzip', ['-qo', DRIVER_JAR, 'driver-iPhoneSimulator/*', '-d', workDir]);
-      const built = path.join(products, 'Debug-iphonesimulator');
-      fs.readdirSync(built).filter((name) => name.endsWith('.zip')).forEach((name) => execFileSync('unzip', ['-qo', name], { cwd: built }));
-    }
+    const products = unpackDriver(DRIVER_JAR, workDir);
     child = spawn('xcodebuild', [
       'test-without-building', '-xctestrun', path.join(products, 'maestro-driver-ios-config.xctestrun'), '-destination', `id=${udid}`,
     ], { stdio: 'ignore', env: { ...process.env, TEST_RUNNER_PORT: String(DRIVER_PORT) } });
@@ -102,8 +125,8 @@ const createDriver = (udid, pkg, workDir) => {
     do {
       const tree = screen();
       const size = sizeOf(tree);
-      const shown = size && testIds.find((testId) => centreIn(tree, testId, size));
-      if (shown) return { testId: shown, centre: centreIn(tree, shown, size), size };
+      const shown = size && testIds.find((testId) => centreIn(tree, hasTestId(testId), size));
+      if (shown) return { testId: shown, centre: centreIn(tree, hasTestId(shown), size), size };
       sleep(1);
     } while (Date.now() < until);
     throw new Error(`None of ${testIds.join(', ')} appeared on ${udid}`);
@@ -129,6 +152,17 @@ const createDriver = (udid, pkg, workDir) => {
         for (let i = 0; i < action.swipe.times; i += 1) call('swipe', { startX, startY: centre[1], endX, endY: centre[1], duration: 0.1 });
       };
     }
+    if (action.link) {
+      simctl('spawn', udid, ...linkApproval(action.link, pkg));
+      return () => simctl('openurl', udid, action.link);
+    }
+    if (action.key === BACK) {
+      if (!back) throw new Error('This repo has no `ios.back` in .agents/smooth.config.json: say there the testID or the accessibility label of the app\'s back button');
+      const tree = screen();
+      const centre = centreIn(tree, isBack(back), sizeOf(tree));
+      if (!centre) throw new Error(`No button called ${[back].flat().join(' or ')} to go back with on ${udid}`);
+      return () => call('touch', { x: centre[0], y: centre[1] });
+    }
     throw new Error(`A Simulator cannot play ${JSON.stringify(action)} yet`);
   };
   return { start, stop, findAny, prepare };
@@ -150,6 +184,16 @@ const footprintMb = (pid) => {
   return Math.round(Number(amount) * { KB: 1 / 1024, MB: 1, GB: 1024 }[unit]);
 };
 
+/** The raw recordings among the files `lsof -Fn` lists. */
+const rawRecordings = (listed) => listed.split('\n').filter((line) => /^n\/.*\/instruments[^/]*\.ktrace$/.test(line)).map((line) => line.slice(1));
+
+/** The files a recorder has open: a helper it starts is what writes. `lsof` and `pgrep` answer 1 when they find nothing. */
+const openFilesOf = (pid) => {
+  const said = (program, args) => spawnSync(program, args, { encoding: 'utf8' }).stdout ?? '';
+  const helpers = said('pgrep', ['-P', String(pid)]).split('\n').filter(Boolean);
+  return said('lsof', ['-p', [pid, ...helpers].join(','), '-Fn']);
+};
+
 const record = (udid, pid, trace) => {
   const started = `smooth.${process.pid}.${Date.now()}`;
   const waiting = spawn('notifyutil', ['-1', started], { stdio: 'ignore' });
@@ -162,10 +206,24 @@ const record = (udid, pid, trace) => {
   return {
     started: Promise.race([ended(waiting), recorderEnded.then(() => { throw new Error('Instruments stopped before recording'); })]),
     stop: async () => {
+      waiting.kill();
+      // Instruments leaves the raw recording in the temp folder once it is in the trace: 100 to 350 MB a play.
+      const raw = rawRecordings(openFilesOf(recorder.pid));
       recorder.kill('SIGINT');
       await recorderEnded;
+      raw.forEach((file) => fs.rmSync(file, { force: true }));
     },
   };
+};
+
+/** Plays while it records. A step that fails stops the recorder too: left running, it keeps this program, and its turn, for ever. */
+const whileRecording = async (recording, play) => {
+  try {
+    await recording.started;
+    return play();
+  } finally {
+    await recording.stop();
+  }
 };
 
 const playOnce = async ({ driver, udid, pkg }, flow, out) => {
@@ -175,20 +233,19 @@ const playOnce = async ({ driver, udid, pkg }, flow, out) => {
   sleep(3);
   const trace = path.join(out, 'play.trace');
   fs.rmSync(trace, { recursive: true, force: true });
-  const recording = record(udid, pid, trace);
-  await recording.started;
-  sleep(1);
-  const steps = flow.steps.map((step) => {
-    const act = driver.prepare(step.do);
+  const steps = await whileRecording(record(udid, pid, trace), () => {
     sleep(1);
-    const start = Date.now();
-    act();
-    sleep(step.seconds);
-    const end = Date.now();
-    simctl('io', udid, 'screenshot', path.join(out, `${step.name}.png`));
-    return { name: step.name, start, end, memoryMb: footprintMb(pid) };
+    return flow.steps.map((step) => {
+      const act = driver.prepare(step.do);
+      sleep(1);
+      const start = Date.now();
+      act();
+      sleep(step.seconds);
+      const end = Date.now();
+      simctl('io', udid, 'screenshot', path.join(out, `${step.name}.png`));
+      return { name: step.name, start, end, memoryMb: footprintMb(pid) };
+    });
   });
-  await recording.stop();
   fs.writeFileSync(path.join(out, 'steps.json'), JSON.stringify(steps, null, 1));
   return { trace, steps };
 };
@@ -305,7 +362,7 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   const work = path.join(os.tmpdir(), `smooth-driver-${os.userInfo().uid}`);
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(out, { recursive: true });
-  const driver = tools.createDriver(udid, pkg, work);
+  const driver = tools.createDriver(udid, pkg, work, config.ios?.back);
   let installed = null;
   let running = false;
   const stop = () => {
@@ -340,4 +397,4 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   return { use, play: (dir) => playOnce({ driver, udid, pkg }, flow, dir), stop };
 };
 
-module.exports = { analyse, centreIn, installWith, isSimulator, judgeSteps, longestMs, parseSamples, prepareSimulator, scrollTravel, why };
+module.exports = { analyse, centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, scrollTravel, unpackDriver, whileRecording, why };

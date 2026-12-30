@@ -2,12 +2,13 @@
 // these pin the reading of its recordings and what the repo's install command is handed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const { centreIn, installWith, isSimulator, judgeSteps, longestMs, parseSamples, prepareSimulator, scrollTravel } = createRequire(import.meta.url)('../smooth/ios.js');
+const { centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, scrollTravel, unpackDriver, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
 
 test('a Simulator is told from an Android serial', () => {
   assert.equal(isSimulator('FDB90AD4-52AC-41C7-884E-76FB7B47AC7C'), true);
@@ -18,8 +19,8 @@ test('a Simulator is told from an Android serial', () => {
 test('on a Simulator a tap lands on the testID that is on screen, not on its twin beside it', () => {
   const at = (X, identifier) => ({ identifier, frame: { X, Y: 100, Width: 100, Height: 50 } });
   const tree = { frame: { X: 0, Y: 0, Width: 400, Height: 800 }, children: [at(500, 'card'), { children: [at(20, 'card')] }] };
-  assert.deepEqual(centreIn(tree, 'card', { width: 400, height: 800 }), [70, 125]);
-  assert.equal(centreIn(tree, 'nope', { width: 400, height: 800 }), null);
+  assert.deepEqual(centreIn(tree, hasTestId('card'), { width: 400, height: 800 }), [70, 125]);
+  assert.equal(centreIn(tree, hasTestId('nope'), { width: 400, height: 800 }), null);
 });
 
 test('a time profile is read through its back references, and each step gets its own samples', () => {
@@ -47,6 +48,63 @@ test('a rest ends a stretch', () => {
 test('a scroll goes down, or up when its count is negative', () => {
   assert.deepEqual(scrollTravel(3), { from: 0.75, to: 0.3, times: 3 });
   assert.deepEqual(scrollTravel(-2), { from: 0.3, to: 0.75, times: 2 });
+});
+
+test('going back is the app\'s own button, by its testID or by what it is called', () => {
+  const at = (X, more) => ({ ...more, frame: { X, Y: 50, Width: 40, Height: 40 } });
+  const screen = { width: 400, height: 800 };
+  const tree = (button) => ({ frame: { X: 0, Y: 0, Width: 400, Height: 800 }, children: [at(300, { label: 'Share' }), at(10, button)] });
+  assert.deepEqual(centreIn(tree({ label: 'Back' }), isBack('Back'), screen), [30, 70]);
+  assert.deepEqual(centreIn(tree({ identifier: 'header-back' }), isBack(['Back', 'header-back']), screen), [30, 70]);
+  assert.equal(centreIn(tree({ label: 'Close' }), isBack('Back'), screen), null);
+});
+
+test('a link is approved for its own scheme and the app being measured, so iOS does not stop to ask', () => {
+  const [key, , app] = linkApproval('ordago://tournament/abc', 'com.example.app').slice(3);
+  assert.equal(key, 'com.apple.CoreSimulator.CoreSimulatorBridge-->ordago');
+  assert.equal(app, 'com.example.app');
+});
+
+test('the recorder is stopped whether the play ends, fails or never starts', async () => {
+  let stopped = 0;
+  const recording = (started) => ({ started, stop: async () => { stopped += 1; } });
+  assert.equal(await whileRecording(recording(Promise.resolve()), () => 'steps'), 'steps');
+  assert.equal(stopped, 1);
+  await assert.rejects(whileRecording(recording(Promise.resolve()), () => { throw new Error('None of x appeared'); }), /None of x appeared/);
+  assert.equal(stopped, 2);
+  await assert.rejects(whileRecording(recording(Promise.reject(new Error('stopped before recording'))), () => 'steps'), /before recording/);
+  assert.equal(stopped, 3);
+});
+
+test('only the raw recording its own recorder holds open is taken for deletion', () => {
+  const listed = [
+    'p80355', 'fcwd', 'n/', 'ftxt', 'n/Applications/Xcode.app/Contents/SharedFrameworks/ktraceDT.framework/Versions/A/ktraceDT',
+    'f3', 'n/private/var/folders/1p/x/T/instrumentse85O2E.ktrace', 'f4', 'n/Users/me/kept.ktrace', '',
+  ].join('\n');
+  assert.deepEqual(rawRecordings(listed), ['/private/var/folders/1p/x/T/instrumentse85O2E.ktrace']);
+  assert.deepEqual(rawRecordings(''), []);
+});
+
+test('a driver found half gone is unpacked whole again', (t) => {
+  if (spawnSync('zip', ['-v']).status !== 0 || spawnSync('unzip', ['-v']).status !== 0) return t.skip('no zip here');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smooth-jar-'));
+  try {
+    const built = path.join(dir, 'src/driver-iPhoneSimulator/Debug-iphonesimulator');
+    fs.mkdirSync(path.join(built, 'runner.app'), { recursive: true });
+    fs.writeFileSync(path.join(built, 'runner.app/Info.plist'), 'plist');
+    fs.writeFileSync(path.join(built, '../config.xctestrun'), 'run');
+    execFileSync('zip', ['-qrm', 'runner.zip', 'runner.app'], { cwd: built });
+    execFileSync('zip', ['-qr', path.join(dir, 'driver.jar'), 'driver-iPhoneSimulator'], { cwd: path.join(dir, 'src') });
+    const work = path.join(dir, 'work');
+    const whole = ['Debug-iphonesimulator/runner.app/Info.plist', 'config.xctestrun'];
+    const missing = (products) => whole.filter((file) => !fs.existsSync(path.join(products, file)));
+    const products = unpackDriver(path.join(dir, 'driver.jar'), work);
+    assert.deepEqual(missing(products), []);
+    whole.forEach((file) => fs.rmSync(path.join(products, file)));
+    assert.deepEqual(missing(unpackDriver(path.join(dir, 'driver.jar'), work)), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the app is installed by the repo\'s own command, told which app, Simulator and JavaScript', () => {
