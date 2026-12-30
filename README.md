@@ -65,7 +65,7 @@ multiple projects as a git submodule so a single copy is the source of truth.
   slot: a block of 100 ports, a `firebase.agent.json` with every emulator moved into it, and
   a one-time setup (submodules, dependency install). Without it, two workers' emulator test
   runs silently evict each other.
-- **scripts/agent-capacity.js** — admit one more worker or not (exit 0/2), from free RAM,
+- **scripts/agent-capacity.js** — admit one more worker or not (exit 0/2), from free RAM (Linux and macOS),
   running emulator suites and, if declared, a self-hosted CI queue. Replaces a worker count.
 - **scripts/agent-dispatch.sh** — one worker: worktree off a fetched `origin/<base>` with its
   submodule, its own `<project>-fleet` tmux window, `claude` launched in auto mode with peer

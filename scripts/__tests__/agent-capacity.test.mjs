@@ -8,10 +8,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { decide, LIMITS, readConfig, readCiQueue, readMemAvailableMb, countEmulatorSuites, parseArgs } = require('../agent-capacity.js');
+const { decide, LIMITS, readConfig, readCiQueue, memAvailableFromMeminfo, memAvailableFromVmStat, readMemAvailableMb, countEmulatorSuites, parseArgs } = require('../agent-capacity.js');
+const SCRIPT = require.resolve('../agent-capacity.js');
 
 const idle = {
   ci: { queuedSelfHosted: 0, oldestQueuedMinutes: null, oldestQueuedJob: null },
@@ -61,8 +66,69 @@ test('a limit override applies to this call only', () => {
 });
 
 test('reads MemAvailable, and refuses to guess when it is absent', () => {
-  assert.equal(readMemAvailableMb('MemTotal:  12247040 kB\nMemAvailable:    7168000 kB\n'), 7000);
-  assert.throws(() => readMemAvailableMb('MemTotal: 1 kB\n'), /MemAvailable not found/);
+  assert.equal(memAvailableFromMeminfo('MemTotal:  12247040 kB\nMemAvailable:    7168000 kB\n'), 7000);
+  assert.throws(() => memAvailableFromMeminfo('MemTotal: 1 kB\n'), /MemAvailable not found/);
+});
+
+const VM_STAT = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     6400.
+Pages active:                                 230339.
+Pages inactive:                               285954.
+Pages speculative:                              4185.
+Pages wired down:                             713768.
+Pages purgeable:                                1280.
+"Translation faults":                      657771668.
+File-backed pages:                            128000.
+Anonymous pages:                              363286.
+Pages stored in compressor:                   603328.
+`;
+
+test('on macOS, available is free + file cache + purgeable, in the page size vm_stat states', () => {
+  // (6400 + 128000 + 1280) pages of 16 KiB. Active and inactive anonymous pages are not in it:
+  // giving those up means compressing or swapping a running program.
+  assert.equal(memAvailableFromVmStat(VM_STAT), 2120);
+  assert.equal(memAvailableFromVmStat(VM_STAT.replace('16384', '4096')), 530);
+});
+
+test('a vm_stat with any part missing is an error, never a smaller or larger number', () => {
+  for (const part of ['page size of 16384 bytes', 'Pages free:', 'File-backed pages:', 'Pages purgeable:']) {
+    assert.throws(() => memAvailableFromVmStat(VM_STAT.replace(part, 'gone')), /vm_stat/, part);
+  }
+  assert.throws(() => memAvailableFromVmStat(''), /vm_stat/);
+});
+
+test('each platform reads its own source, and a source that fails is an error', () => {
+  const never = () => assert.fail('read the other platform\'s source');
+  const readMeminfo = () => 'MemAvailable:    7168000 kB\n';
+  assert.equal(readMemAvailableMb({ platform: 'darwin', runVmStat: () => VM_STAT, readMeminfo: never }), 2120);
+  assert.equal(readMemAvailableMb({ platform: 'linux', runVmStat: never, readMeminfo }), 7000);
+  const fails = () => { throw new Error('spawnSync vm_stat ENOENT'); };
+  assert.throws(() => readMemAvailableMb({ platform: 'darwin', runVmStat: fails, readMeminfo }), /ENOENT/);
+});
+
+test('the script reaches a verdict on this machine, from its real memory', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'capacity-run-'));
+  try {
+    const r = spawnSync(process.execPath, [SCRIPT, '--json'], { cwd: root, encoding: 'utf8' });
+    assert.ok(r.status === 0 || r.status === 2, `exit ${r.status}: ${r.stderr}`);
+    const { memAvailableMb } = JSON.parse(r.stdout).signals;
+    assert.ok(memAvailableMb > 0 && memAvailableMb < os.totalmem() / 2 ** 20, `${memAvailableMb} MB`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('on macOS, a vm_stat that cannot be read exits 1 with no verdict', { skip: process.platform !== 'darwin' }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'capacity-blind-'));
+  try {
+    fs.writeFileSync(path.join(root, 'vm_stat'), '#!/bin/sh\necho "no statistics"\n', { mode: 0o755 });
+    const r = spawnSync(process.execPath, [SCRIPT], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /vm_stat/);
+    assert.equal(r.stdout, '');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('counts emulator JVMs, not processes that merely mention one', () => {
@@ -114,10 +180,7 @@ test('a repo with no self-hosted queue is not refused on CI, and says it did not
   assert.match(v.checks.find((c) => c.name === 'ci').detail, /not measured/);
 });
 
-test('limits come from the repo\'s orchestrate config', async () => {
-  const fs = await import('node:fs');
-  const os = await import('node:os');
-  const path = await import('node:path');
+test('limits come from the repo\'s orchestrate config', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'capacity-cfg-'));
   try {
     assert.deepEqual(readConfig(root), { limits: LIMITS, runnerLabel: null });
