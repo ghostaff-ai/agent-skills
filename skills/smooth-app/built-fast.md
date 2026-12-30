@@ -70,6 +70,12 @@ help, adds its line here (SKILL.md §7), and keeps the page this short.
   **`removeClippedSubviews` on a screen's scroll view on iOS** (no difference), **stopping a light
   screen from redrawing on a tab change** (41 to 36 ms, inside the noise).
 - **A smaller first page of a chat** (40 messages, not 300): on a slow network scrolling up stopped.
+- **Mounting the first screen behind an intro video.** The video sets the wait, so only what the
+  screen cost after it could be won: tap to screen 5.32 to 5.19 s, 6.52 to 6.28 on a slow phone,
+  both inside the noise. And the screen's views going up held the video: filmed on the slow
+  phone it stood still up to 0.18 s in four openings of nine, never over 0.12 before. What it
+  did win there: the screen was complete 0.65 s sooner after the video. Film the video, not
+  only the screen, and find a mount that does not hold the main thread before trying again.
 - **React Compiler over an app whose text reads the clock.** Faster twice running (opening a
   screen, 0.40 to 0.29 s of JavaScript; its tab changes 50 to 150 ms shorter), and «in 45 min»
   stayed on screen ten minutes later, in about 20 places. It also left 204 of 1,257 components
