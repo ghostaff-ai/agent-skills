@@ -10,14 +10,21 @@
 #
 # Why a script: git refuses a plain `git worktree remove` in any repo with a
 # submodule, and by hand that refusal is what tempts `--force` — past exactly
-# the uncommitted or unmerged work the two checks below exist to catch. A
+# the uncommitted or unmerged work the checks below exist to catch. A
 # leader on 2026-11-20 reaped a whole batch with `worktree remove --force`
 # while the skill said never to. The checks only hold if nobody types the
 # steps by hand, so they live here.
 #
 # Exit: 0 reaped (or nothing left to reap) · 1 usage/config error ·
-#       2 refused: the worktree is dirty or its HEAD is not on origin/<base>.
+#       2 refused: the worktree is dirty, its HEAD is not on origin/<base>, a
+#         submodule holds unpushed commits or a stash, or one of these cannot be read.
 set -euo pipefail
+
+# Consumers reach this file through a symlink into the .agents/_shared submodule;
+# resolve it so the library is found next to the real file.
+_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+# shellcheck source=lib/submodule-work.sh
+source "$(cd "$(dirname "$_self")" && pwd)/lib/submodule-work.sh"
 
 usage() { sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -63,9 +70,14 @@ fi
 BRANCH="$(git -C "$WORKTREE" rev-parse --abbrev-ref HEAD)"
 HEAD_SHA="$(git -C "$WORKTREE" rev-parse HEAD)"
 
-# The two checks. Both are read-only, and both run before anything is touched.
+# The checks. All are read-only, and all run before anything is touched.
 git -C "$MAIN_ROOT" fetch --quiet origin "$BASE"
-DIRTY="$(git -C "$WORKTREE" status --porcelain)"
+# `--ignore-submodules=none`: with `submodule.<name>.ignore = all` in the config, a plain
+# status calls a submodule with edits in it clean, and the `rm -rf` below takes them.
+if ! DIRTY="$(git -C "$WORKTREE" status --porcelain --ignore-submodules=none)"; then
+  echo "agent-reap: REFUSED — the status of $WORKTREE cannot be read; not guessing" >&2
+  exit 2
+fi
 if [[ -n "$DIRTY" ]]; then
   echo "agent-reap: REFUSED — $WORKTREE has uncommitted changes:" >&2
   echo "$DIRTY" | head -20 >&2
@@ -73,6 +85,15 @@ if [[ -n "$DIRTY" ]]; then
 fi
 if ! git -C "$MAIN_ROOT" merge-base --is-ancestor "$HEAD_SHA" "origin/$BASE"; then
   echo "agent-reap: REFUSED — $BRANCH ($HEAD_SHA) is not on origin/$BASE; report it, don't reap it" >&2
+  exit 2
+fi
+if ! UNPUSHED="$(submodule_unpushed_work "$WORKTREE")"; then
+  echo "agent-reap: REFUSED — a submodule of $WORKTREE cannot be read; not guessing" >&2
+  exit 2
+fi
+if [[ -n "$UNPUSHED" ]]; then
+  echo "agent-reap: REFUSED — $WORKTREE has work that exists only inside a submodule:" >&2
+  echo "$UNPUSHED" | head -20 >&2
   exit 2
 fi
 

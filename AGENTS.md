@@ -51,6 +51,8 @@ and is loaded into every session there. Keep each one short and free of project 
 - `scripts/agent-env.sh`, `scripts/lib/agent-slots.sh`: per-worktree slot allocation.
 - `scripts/agent-capacity.js`, `scripts/agent-dispatch.sh`, `scripts/pr-land-bg.sh`,
   `scripts/agent-reap.sh`: admit, launch, land and reap a worker.
+- `scripts/lib/submodule-work.sh`: what a worktree's submodules hold that exists nowhere else;
+  both scripts that delete worktrees refuse on it.
 - `scripts/ideas-review-order.js`: `review-ideas`' queue.
 - `scripts/enhance-measure.js`: `enhance-repo`'s evidence — churn, fixes, co-change, backlog, size.
 - `scripts/agent-auto-mode.js`: installs a repo's `.agents/auto-mode.json` classifier policy.

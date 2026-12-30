@@ -17,6 +17,12 @@
 
 set -euo pipefail
 
+# Consumers reach this file through a symlink into the .agents/_shared submodule;
+# resolve it so the library is found next to the real file.
+_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+# shellcheck source=lib/submodule-work.sh
+source "$(cd "$(dirname "$_self")" && pwd)/lib/submodule-work.sh"
+
 APPLY=false
 [[ "${1:-}" == "--apply" ]] && APPLY=true
 
@@ -68,10 +74,7 @@ while read -r wt br; do
     continue
   fi
 
-  # A submodule's commits and stashes live in this worktree's git dir and go with it, and
-  # status shows neither once the submodule is back on its recorded commit.
-  if ! unpushed=$(git -C "$wt" submodule --quiet foreach --recursive \
-      'git log --format=%h --branches --not --remotes && git stash list' 2>/dev/null); then
+  if ! unpushed=$(submodule_unpushed_work "$wt"); then
     printf 'KEEP     %-46s %s (submodules unreadable — refusing to guess)\n' "$name" "$short"
     dirty=$((dirty + 1))
     continue

@@ -228,3 +228,15 @@ test('a commit or a stash that exists only inside a submodule keeps the worktree
   assert.match(r.stdout, /REMOVED\s+sub\s/, 'pushed and with no stash, it goes');
   assert.ok(!fs.existsSync(wt));
 });
+
+test('a submodule that cannot be read keeps the worktree', () => {
+  const f = fixture();
+  const wt = withSubmodule(f);
+  const gitDir = git(path.join(wt, 'lib'), 'rev-parse', '--absolute-git-dir');
+  // A branch whose commit is missing: status still reads as clean, the branches cannot be listed.
+  fs.writeFileSync(path.join(gitDir, 'refs/heads/broken'), `${'1'.repeat(40)}\n`);
+  const r = prune(f.root, '--apply');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /KEEP\s+sub\s.*submodules unreadable/);
+  assert.ok(fs.existsSync(path.join(wt, 'lib/lib.txt')));
+});
