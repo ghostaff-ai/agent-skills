@@ -203,6 +203,31 @@ test('refuses while work exists only inside a submodule, and reaps once it does 
   }
 });
 
+test('refuses over a commit made with no branch in a submodule, until it is pushed', () => {
+  const f = fixture();
+  try {
+    const lib = mergeWithSubmodule(f);
+    git(lib, 'checkout', '-q', '--detach');
+    fs.writeFileSync(path.join(lib, 'lib.txt'), 'work\n');
+    git(lib, 'commit', '-q', '-am', 'on no branch');
+    git(f.wt, 'commit', '-q', '-am', 'record it');
+    merge(f);
+    assert.equal(git(f.wt, 'status', '--porcelain', '--ignore-submodules=none'), '', 'status calls it clean');
+
+    const refused = reap(f.root, '--session', 'no-such-session-reap-test', 'w1-thing');
+    assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /lib: unpushed commit \w+ on no branch/);
+    assert.equal(git(lib, 'log', '-1', '--format=%s'), 'on no branch');
+
+    git(lib, 'push', '-q', 'origin', 'HEAD:refs/heads/shared');
+    const r = reap(f.root, '--session', 'no-such-session-reap-test', 'w1-thing');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(f.wt));
+  } finally {
+    fs.rmSync(f.tmp, { recursive: true, force: true });
+  }
+});
+
 test('refuses when a submodule cannot be read', () => {
   const f = fixture();
   try {

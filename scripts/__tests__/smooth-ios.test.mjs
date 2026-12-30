@@ -1,5 +1,5 @@
-// scripts/smooth/ios.js: what is read from an iOS Simulator. None of it runs here (it needs a Mac):
-// these pin the reading of its recordings and what the repo's install command is handed.
+// scripts/smooth/ios.js: what is read from an iOS Simulator, and what is asked of one. No Simulator
+// runs here (it needs a Mac): the Mac's programs are stand-ins that write down how they were called.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const { centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, scrollTravel, unpackDriver, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
+const { centreIn, createDriver, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, record, scrollTravel, unpackDriver, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
 
 test('a Simulator is told from an Android serial', () => {
   assert.equal(isSimulator('FDB90AD4-52AC-41C7-884E-76FB7B47AC7C'), true);
@@ -193,4 +193,122 @@ test('an app that does not open leaves no driver behind, and the next build is i
   session.use('js');
   assert.deepEqual(did, ['install js', 'driver on', 'launch'], 'a build that never got to play is not taken for installed');
   assert.equal(running(), 1);
+});
+
+// ----- what a play asks of the Mac -----
+
+const HELPER = '999999';
+
+/**
+ * The Mac's programs, as stand-ins first in the PATH. The recorder runs until it is interrupted, and a
+ * helper of its own holds the raw recording open, as in Instruments: `raw: false` is one that left none.
+ */
+const fakeMac = (t, { children = [], raw = true } = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smooth-mac-'));
+  const at = (name) => path.join(dir, name);
+  const rawFile = at('instrumentsMine.ktrace');
+  const stranger = at('instrumentsOther.ktrace');
+  [rawFile, stranger].forEach((file) => fs.writeFileSync(file, 'raw'));
+  const tree = { frame: { X: 0, Y: 0, Width: 400, Height: 800 }, children };
+  const programs = {
+    curl: `if (args.at(-1).endsWith('/viewHierarchy')) console.log(${JSON.stringify(JSON.stringify({ axElement: tree }))});`,
+    xcrun: `
+      if (args[1] === 'launch') console.log('com.example.app: 4242');
+      if (args[0] === 'xctrace') {
+        process.on('SIGINT', () => setTimeout(() => {
+          note('recorder ended', fs.existsSync(${JSON.stringify(rawFile)}) ? 'raw still there' : 'raw already gone');
+          process.exit(0);
+        }, 100));
+        setInterval(() => {}, 1000);
+        fs.writeFileSync(${JSON.stringify(at('recorder'))}, String(process.pid));
+      }`,
+    notifyutil: `setInterval(() => { if (fs.existsSync(${JSON.stringify(at('recorder'))})) process.exit(0); }, 10);`,
+    pgrep: `
+      if (args[1] !== fs.readFileSync(${JSON.stringify(at('recorder'))}, 'utf8')) process.exit(1);
+      console.log('${HELPER}');`,
+    lsof: `
+      if (!${raw} || !args[1].split(',').includes('${HELPER}')) process.exit(1);
+      console.log(${JSON.stringify(`p${HELPER}\nf3\nn${rawFile}`)});`,
+    footprint: `console.log('Footprint: 300 MB');`,
+  };
+  fs.mkdirSync(at('bin'));
+  Object.entries(programs).forEach(([name, body]) => fs.writeFileSync(at(`bin/${name}`), `#!${process.execPath}
+const fs = require('fs');
+const args = process.argv.slice(2);
+const note = (...what) => fs.appendFileSync(${JSON.stringify(at('calls'))}, JSON.stringify(what) + '\\n');
+note('${name}', ...args);
+${body}
+`, { mode: 0o755 }));
+  const before = process.env.PATH;
+  process.env.PATH = `${at('bin')}:${before}`;
+  t.after(() => {
+    process.env.PATH = before;
+    // Only where the code under test left it running: then this file would never end.
+    try { process.kill(Number(fs.readFileSync(at('recorder'), 'utf8')), 'SIGKILL'); } catch { /* it had ended */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const calls = (name) => (fs.existsSync(at('calls')) ? fs.readFileSync(at('calls'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [])
+    .filter(([program]) => program === name).map(([, ...args]) => args);
+  return { dir, rawFile, stranger, calls, touches: () => calls('curl').filter((args) => args.at(-1).endsWith('/touch')).map((args) => JSON.parse(args[args.indexOf('-d') + 1])) };
+};
+const button = (X, more) => ({ ...more, frame: { X, Y: 50, Width: 40, Height: 40 } });
+const BACK_STEP = { key: 'KEYCODE_BACK' };
+
+test('a link is approved before the step, and opened on that Simulator when the step runs', (t) => {
+  const mac = fakeMac(t);
+  const act = createDriver('UDID', 'com.example.app', mac.dir).prepare({ link: 'ordago://tournament/abc' });
+  const approval = ['simctl', 'spawn', 'UDID', ...linkApproval('ordago://tournament/abc', 'com.example.app')];
+  assert.deepEqual(mac.calls('xcrun'), [approval]);
+  act();
+  assert.deepEqual(mac.calls('xcrun'), [approval, ['simctl', 'openurl', 'UDID', 'ordago://tournament/abc']]);
+});
+
+test('going back touches the middle of the app\'s own button, only when the step runs', (t) => {
+  const mac = fakeMac(t, { children: [button(300, { label: 'Share' }), button(10, { label: 'Volver' })] });
+  const act = createDriver('UDID', 'com.example.app', mac.dir, 'Volver').prepare(BACK_STEP);
+  assert.deepEqual(mac.touches(), []);
+  act();
+  assert.deepEqual(mac.touches(), [{ x: 30, y: 70 }]);
+});
+
+test('going back says what is missing, the name in the config or the button on screen, and touches nothing', (t) => {
+  const mac = fakeMac(t, { children: [button(300, { label: 'Share' })] });
+  assert.throws(() => createDriver('UDID', 'com.example.app', mac.dir).prepare(BACK_STEP), /no `ios\.back`/);
+  assert.throws(() => createDriver('UDID', 'com.example.app', mac.dir, ['Volver', 'header-back']).prepare(BACK_STEP), /No button called Volver or header-back/);
+  assert.deepEqual(mac.touches(), []);
+});
+
+test('a recorder that left no raw recording is stopped all the same, and nobody else\'s is deleted', async (t) => {
+  const mac = fakeMac(t, { raw: false });
+  const recording = record('UDID', 4242, path.join(mac.dir, 'play.trace'));
+  await recording.started;
+  await recording.stop();
+  assert.equal(mac.calls('recorder ended').length, 1);
+  assert.ok(fs.existsSync(mac.rawFile) && fs.existsSync(mac.stranger));
+});
+
+/** A whole play, from the config to the recorder, with the button the config names for going back. */
+const play = (mac, back) => {
+  const out = path.join(mac.dir, 'out');
+  const flow = { open: [{ waitFor: 'home' }], steps: [{ name: 'back', do: BACK_STEP, seconds: 0 }] };
+  return prepareSimulator({ udid: 'UDID', app: 'app', out, flow, config: { package: 'com.example.app', ios: { back } } }).play(out);
+};
+const HOME = [button(100, { identifier: 'home' }), button(10, { label: 'Volver' })];
+
+test('a play goes back by the config\'s name, and deletes its own raw recording once the recorder has ended', async (t) => {
+  const mac = fakeMac(t, { children: HOME });
+  const { steps } = await play(mac, 'Volver');
+  assert.deepEqual(steps.map(({ name, memoryMb }) => [name, memoryMb]), [['back', 300]]);
+  assert.deepEqual(mac.touches(), [{ x: 30, y: 70 }]);
+  assert.deepEqual(mac.calls('recorder ended'), [['raw still there']]);
+  assert.ok(!fs.existsSync(mac.rawFile));
+  assert.ok(fs.existsSync(mac.stranger), 'another recorder\'s is left alone');
+});
+
+test('a play whose step fails ends the recorder and deletes its raw recording too', async (t) => {
+  const mac = fakeMac(t, { children: HOME });
+  await assert.rejects(play(mac, 'Atrás'), /No button called Atrás/);
+  assert.deepEqual(mac.calls('recorder ended'), [['raw still there']]);
+  assert.ok(!fs.existsSync(mac.rawFile));
+  assert.ok(fs.existsSync(mac.stranger));
 });

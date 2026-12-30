@@ -397,4 +397,4 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   return { use, play: (dir) => playOnce({ driver, udid, pkg }, flow, dir), stop };
 };
 
-module.exports = { analyse, centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, scrollTravel, unpackDriver, whileRecording, why };
+module.exports = { analyse, centreIn, createDriver, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, record, scrollTravel, unpackDriver, whileRecording, why };
