@@ -17,6 +17,12 @@
 
 set -euo pipefail
 
+# Consumers reach this file through a symlink into the .agents/_shared submodule;
+# resolve it so the library is found next to the real file.
+_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+# shellcheck source=lib/submodule-work.sh
+source "$(cd "$(dirname "$_self")" && pwd)/lib/submodule-work.sh"
+
 APPLY=false
 [[ "${1:-}" == "--apply" ]] && APPLY=true
 
@@ -68,6 +74,17 @@ while read -r wt br; do
     continue
   fi
 
+  if ! unpushed=$(submodule_unpushed_work "$wt"); then
+    printf 'KEEP     %-46s %s (submodules unreadable — refusing to guess)\n' "$name" "$short"
+    dirty=$((dirty + 1))
+    continue
+  fi
+  if [[ -n "$unpushed" ]]; then
+    printf 'KEEP     %-46s %s (merged, but a submodule has unpushed commits or a stash)\n' "$name" "$short"
+    dirty=$((dirty + 1))
+    continue
+  fi
+
   if $APPLY; then
     # `git worktree remove` refuses outright on a worktree holding an
     # INITIALIZED submodule — and scripts/agent-env.sh initializes submodules in
@@ -76,10 +93,12 @@ while read -r wt br; do
     #
     # Falling back to `rm -rf` is safe only here, and only because everything
     # above has already proven it: registered, branch is an ancestor of
-    # origin/<base>, and status is readable and empty. `--force` stays banned —
+    # origin/<base>, status is readable and empty, and no submodule holds
+    # unpushed work. `--force` stays banned —
     # it would delete a dirty worktree, which is the whole thing these checks
     # exist to prevent.
-    if ! err=$(git worktree remove "$wt" 2>&1); then
+    # LC_ALL=C: git translates the refusal, and the match below reads English.
+    if ! err=$(LC_ALL=C git worktree remove "$wt" 2>&1); then
       if [[ "$err" == *submodule* ]]; then
         rm -rf "$wt"
       else

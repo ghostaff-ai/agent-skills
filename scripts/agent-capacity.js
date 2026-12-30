@@ -147,10 +147,38 @@ async function readCiQueue(fetchJson = ghJson, now = Date.now(), { repo, runnerL
   };
 }
 
-function readMemAvailableMb(meminfo = fs.readFileSync('/proc/meminfo', 'utf8')) {
+function memAvailableFromMeminfo(meminfo) {
   const m = meminfo.match(/^MemAvailable:\s+(\d+)\s+kB$/m);
   if (!m) throw new Error('MemAvailable not found in /proc/meminfo');
   return Math.floor(Number(m[1]) / 1024);
+}
+
+/**
+ * macOS has no MemAvailable. The nearest sum is what it can hand out without compressing or
+ * swapping a running program: free pages, the file cache (which holds the speculative pages)
+ * and purgeable ones. Not `memory_pressure`'s free percentage: that counts active and
+ * inactive program memory as free.
+ */
+function memAvailableFromVmStat(vmStat) {
+  const read = (pattern, what) => {
+    const m = vmStat.match(pattern);
+    if (!m) throw new Error(`${what} not found in vm_stat's output`);
+    return Number(m[1]);
+  };
+  const pageBytes = read(/page size of (\d+) bytes/, 'page size');
+  const pages = ['Pages free', 'File-backed pages', 'Pages purgeable']
+    .map((name) => read(new RegExp(`^${name}:\\s+(\\d+)\\.?$`, 'm'), name))
+    .reduce((a, b) => a + b, 0);
+  return Math.floor((pages * pageBytes) / 2 ** 20);
+}
+
+/** The sources are injected so each platform's path is testable on the other. */
+function readMemAvailableMb({
+  platform = process.platform,
+  readMeminfo = () => fs.readFileSync('/proc/meminfo', 'utf8'),
+  runVmStat = () => execFileSync('vm_stat', { encoding: 'utf8' }),
+} = {}) {
+  return platform === 'darwin' ? memAvailableFromVmStat(runVmStat()) : memAvailableFromMeminfo(readMeminfo());
 }
 
 /** One Firestore emulator JVM per running suite, whichever worktree started it. */
@@ -208,4 +236,14 @@ if (require.main === module) {
   });
 }
 
-module.exports = { decide, LIMITS, readConfig, readCiQueue, readMemAvailableMb, countEmulatorSuites, parseArgs };
+module.exports = {
+  decide,
+  LIMITS,
+  readConfig,
+  readCiQueue,
+  memAvailableFromMeminfo,
+  memAvailableFromVmStat,
+  readMemAvailableMb,
+  countEmulatorSuites,
+  parseArgs,
+};

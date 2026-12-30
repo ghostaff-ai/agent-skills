@@ -107,8 +107,8 @@ test('a status that cannot be read keeps the worktree', () => {
   assert.ok(fs.existsSync(path.join(f.merged, 'merged.txt')));
 });
 
-test('edits inside a submodule keep the worktree, even where the config tells status to ignore them', () => {
-  const f = fixture();
+// `feat/sub`, merged into develop, checked out at `sub` with an initialized submodule `lib`.
+function withSubmodule(f) {
   const lib = path.join(path.dirname(f.root), 'lib');
   fs.mkdirSync(lib);
   git(lib, 'init', '-q', '-b', 'main');
@@ -121,6 +121,12 @@ test('edits inside a submodule keep the worktree, even where the config tells st
   git(wt, 'commit', '-q', '-m', 'sub');
   git(f.root, 'merge', '-q', '--no-ff', '-m', 'm3', 'feat/sub');
   git(f.root, 'push', '-q', 'origin', 'develop');
+  return wt;
+}
+
+test('edits inside a submodule keep the worktree, even where the config tells status to ignore them', () => {
+  const f = fixture();
+  const wt = withSubmodule(f);
   git(f.root, 'config', 'submodule.lib.ignore', 'all');
   fs.writeFileSync(path.join(wt, 'lib/lib.txt'), 'edited, never committed\n');
   assert.equal(git(wt, 'status', '--porcelain'), '', 'a plain status calls it clean');
@@ -134,4 +140,103 @@ test('edits inside a submodule keep the worktree, even where the config tells st
   const again = prune(f.root, '--apply');
   assert.match(again.stdout, /REMOVED\s+sub\s/, 'clean, it goes, submodule and all');
   assert.ok(!fs.existsSync(wt));
+});
+
+// A git that speaks Spanish unless told otherwise, as it does under LANG=es_ES.UTF-8 where it
+// ships that translation. A stand-in, so this fails on every machine and not only on those.
+function spanishGit(f) {
+  const bin = path.join(path.dirname(f.root), 'bin');
+  const real = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, 'git'),
+    `#!/bin/bash
+if [[ "$1 $2" != "worktree remove" || "\${LC_ALL:-}" == C ]]; then exec "${real}" "$@"; fi
+LC_ALL=C "${real}" "$@" 2>/dev/null && exit 0
+echo "fatal: árboles de trabajo conteniendo submódulos no pueden ser movidos o eliminados" >&2
+exit 128
+`,
+    { mode: 0o755 }
+  );
+  const { LC_ALL: _unset, ...env } = process.env;
+  return { ...env, PATH: `${bin}:${env.PATH}` };
+}
+
+test('a git that speaks another language: a clean submodule goes, any unsaved work inside one stays', () => {
+  const f = fixture();
+  const wt = withSubmodule(f);
+  const env = spanishGit(f);
+  const lib = path.join(wt, 'lib');
+  const apply = () => spawnSync('bash', [SCRIPT, '--apply'], { cwd: f.root, encoding: 'utf8', env });
+  const kept = (what) => {
+    const r = apply();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /KEEP\s+sub\s.*uncommitted/, what);
+  };
+
+  fs.writeFileSync(path.join(lib, 'lib.txt'), 'edited\n');
+  kept('an edit');
+  assert.equal(fs.readFileSync(path.join(lib, 'lib.txt'), 'utf8'), 'edited\n');
+
+  git(lib, 'add', 'lib.txt');
+  kept('a staged edit');
+  assert.equal(git(lib, 'show', ':lib.txt'), 'edited');
+
+  git(lib, 'commit', '-q', '-m', 'only here');
+  kept('a commit the worktree does not record');
+  assert.equal(git(lib, 'log', '-1', '--format=%s'), 'only here');
+
+  git(lib, 'push', '-q', 'origin', 'HEAD:refs/heads/shared');
+  git(lib, 'checkout', '-q', 'HEAD~1');
+  fs.writeFileSync(path.join(lib, 'new.txt'), 'untracked\n');
+  kept('an untracked file');
+  assert.equal(fs.readFileSync(path.join(lib, 'new.txt'), 'utf8'), 'untracked\n');
+
+  fs.rmSync(path.join(lib, 'new.txt'));
+  const r = apply();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /REMOVED\s+sub\s/, 'clean, it goes');
+  assert.ok(!fs.existsSync(wt));
+});
+
+test('a commit or a stash that exists only inside a submodule keeps the worktree', () => {
+  const f = fixture();
+  const wt = withSubmodule(f);
+  const lib = path.join(wt, 'lib');
+  const kept = (what) => {
+    assert.equal(git(wt, 'status', '--porcelain', '--ignore-submodules=none'), '', `status does not show ${what}`);
+    const r = prune(f.root, '--apply');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /KEEP\s+sub\s.*unpushed commits or a stash/, what);
+  };
+
+  git(lib, 'checkout', '-q', '-b', 'wip');
+  fs.writeFileSync(path.join(lib, 'lib.txt'), 'work\n');
+  git(lib, 'commit', '-q', '-am', 'never pushed');
+  git(lib, 'checkout', '-q', 'main');
+  kept('a commit on another branch');
+  assert.equal(git(lib, 'log', '-1', '--format=%s', 'wip'), 'never pushed');
+
+  git(lib, 'push', '-q', 'origin', 'wip');
+  fs.writeFileSync(path.join(lib, 'lib.txt'), 'later\n');
+  git(lib, 'stash', '-q');
+  kept('a stash');
+  assert.match(git(lib, 'stash', 'list'), /stash@\{0\}/);
+
+  git(lib, 'stash', 'drop', '-q');
+  const r = prune(f.root, '--apply');
+  assert.match(r.stdout, /REMOVED\s+sub\s/, 'pushed and with no stash, it goes');
+  assert.ok(!fs.existsSync(wt));
+});
+
+test('a submodule that cannot be read keeps the worktree', () => {
+  const f = fixture();
+  const wt = withSubmodule(f);
+  const gitDir = git(path.join(wt, 'lib'), 'rev-parse', '--absolute-git-dir');
+  // A branch whose commit is missing: status still reads as clean, the branches cannot be listed.
+  fs.writeFileSync(path.join(gitDir, 'refs/heads/broken'), `${'1'.repeat(40)}\n`);
+  const r = prune(f.root, '--apply');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /KEEP\s+sub\s.*submodules unreadable/);
+  assert.ok(fs.existsSync(path.join(wt, 'lib/lib.txt')));
 });

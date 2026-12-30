@@ -65,13 +65,13 @@ multiple projects as a git submodule so a single copy is the source of truth.
   slot: a block of 100 ports, a `firebase.agent.json` with every emulator moved into it, and
   a one-time setup (submodules, dependency install). Without it, two workers' emulator test
   runs silently evict each other.
-- **scripts/agent-capacity.js** — admit one more worker or not (exit 0/2), from free RAM,
+- **scripts/agent-capacity.js** — admit one more worker or not (exit 0/2), from free RAM (Linux and macOS),
   running emulator suites and, if declared, a self-hosted CI queue. Replaces a worker count.
 - **scripts/agent-dispatch.sh** — one worker: worktree off a fetched `origin/<base>` with its
   submodule, its own `<project>-fleet` tmux window, `claude` launched in auto mode with peer
   messages accepted, startup dialogs answered, the run confirmed started.
 - **scripts/agent-reap.sh** — reaps one finished worker: refuses (exit 2) unless its worktree is
-  clean and its HEAD is on `origin/<base>`, then stops its lander, frees its slot, closes its
+  clean, its HEAD is on `origin/<base>` and no submodule holds unpushed commits or a stash, then stops its lander, frees its slot, closes its
   window, removes the worktree, prunes, and `branch -d`. Never `worktree remove --force`.
 - **scripts/pr-land-bg.sh** — runs `pnpm pr:land` in a tmux session that survives, and
   stops only this worktree's lander (`--kill`), never another's.

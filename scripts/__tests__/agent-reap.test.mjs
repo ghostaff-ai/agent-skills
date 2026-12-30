@@ -150,3 +150,92 @@ test('a dry run and a refused reap run neither cleanup script', () => {
     fs.rmSync(f.tmp, { recursive: true, force: true });
   }
 });
+
+// The worker's branch gains an initialized submodule `lib`, and lands.
+function mergeWithSubmodule(f) {
+  const origin = path.join(f.tmp, 'lib');
+  fs.mkdirSync(origin);
+  git(origin, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(origin, 'lib.txt'), 'x\n');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-q', '-m', 'lib');
+  git(f.wt, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', origin, 'lib');
+  git(f.wt, 'commit', '-q', '-m', 'sub');
+  merge(f);
+  return path.join(f.wt, 'lib');
+}
+
+test('refuses while work exists only inside a submodule, and reaps once it does not', () => {
+  const f = fixture();
+  try {
+    const lib = mergeWithSubmodule(f);
+    const file = path.join(lib, 'lib.txt');
+    const run = () => reap(f.root, '--session', 'no-such-session-reap-test', 'w1-thing');
+    const refused = (pattern) => {
+      const r = run();
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, pattern);
+    };
+
+    git(f.root, 'config', 'submodule.lib.ignore', 'all');
+    fs.writeFileSync(file, 'edited\n');
+    assert.equal(git(f.wt, 'status', '--porcelain'), '', 'a plain status calls it clean');
+    refused(/uncommitted changes/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'edited\n');
+
+    git(lib, 'stash', '-q');
+    refused(/lib: stash@\{0\}/);
+    assert.match(git(lib, 'stash', 'list'), /stash@\{0\}/);
+
+    git(lib, 'checkout', '-q', '-b', 'wip');
+    git(lib, 'stash', 'pop', '-q');
+    git(lib, 'commit', '-q', '-am', 'never pushed');
+    git(lib, 'checkout', '-q', 'main');
+    refused(/lib: unpushed commit \w+ never pushed/);
+    assert.equal(git(lib, 'log', '-1', '--format=%s', 'wip'), 'never pushed');
+
+    git(lib, 'push', '-q', 'origin', 'wip');
+    const r = run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(f.wt));
+  } finally {
+    fs.rmSync(f.tmp, { recursive: true, force: true });
+  }
+});
+
+test('refuses when a submodule cannot be read', () => {
+  const f = fixture();
+  try {
+    const lib = mergeWithSubmodule(f);
+    const gitDir = git(lib, 'rev-parse', '--absolute-git-dir');
+    // A branch whose commit is missing: status still reads as clean, the branches cannot be listed.
+    fs.writeFileSync(path.join(gitDir, 'refs/heads/broken'), `${'1'.repeat(40)}\n`);
+    assert.equal(git(f.wt, 'status', '--porcelain', '--ignore-submodules=none'), '');
+    const r = reap(f.root, 'w1-thing');
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /submodule of .* cannot be read/);
+
+    fs.writeFileSync(path.join(lib, '.git'), 'gitdir: /nowhere\n');
+    const blind = reap(f.root, 'w1-thing');
+    assert.equal(blind.status, 2, blind.stdout + blind.stderr);
+    assert.match(blind.stderr, /cannot be read/);
+    assert.ok(fs.existsSync(path.join(lib, 'lib.txt')));
+  } finally {
+    fs.rmSync(f.tmp, { recursive: true, force: true });
+  }
+});
+
+test('works through the single symlink a consuming repo makes', () => {
+  const f = fixture();
+  try {
+    merge(f);
+    const link = path.join(f.root, 'scripts', 'agent-reap.sh');
+    fs.mkdirSync(path.dirname(link));
+    fs.symlinkSync(SCRIPT, link);
+    const r = spawnSync('bash', ['scripts/agent-reap.sh', '--dry-run', 'w1-thing'], { cwd: f.root, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /rm -rf .*w1-thing/);
+  } finally {
+    fs.rmSync(f.tmp, { recursive: true, force: true });
+  }
+});
