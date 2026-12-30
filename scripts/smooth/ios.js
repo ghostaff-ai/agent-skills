@@ -15,7 +15,7 @@
  * flow reads the whole screen before and after each command, and that reading
  * runs on the app's main thread, inside what is being measured.
  */
-const { execFileSync, spawn } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -66,6 +66,19 @@ const linkApproval = (link, pkg) => [
   `com.apple.CoreSimulator.CoreSimulatorBridge-->${link.split(':')[0]}`, '-string', pkg,
 ];
 
+/**
+ * The driver, unpacked anew each time it starts. Every day macOS deletes from the temp folder what is
+ * older than three days, and these files keep the dates of their build: a copy from before is found half gone.
+ */
+const unpackDriver = (jar, workDir) => {
+  const products = path.join(workDir, 'driver-iPhoneSimulator');
+  fs.rmSync(products, { recursive: true, force: true });
+  execFileSync('unzip', ['-qo', jar, 'driver-iPhoneSimulator/*', '-d', workDir]);
+  const built = path.join(products, 'Debug-iphonesimulator');
+  fs.readdirSync(built).filter((name) => name.endsWith('.zip')).forEach((name) => execFileSync('unzip', ['-qo', name], { cwd: built }));
+  return products;
+};
+
 const createDriver = (udid, pkg, workDir, back) => {
   const call = (endpoint, body) => {
     const post = body ? ['-X', 'POST', '-H', 'Content-Type: application/json', '-d', JSON.stringify(body)] : [];
@@ -85,12 +98,7 @@ const createDriver = (udid, pkg, workDir, back) => {
 
   const start = () => {
     if (answers()) throw new Error(`Port ${DRIVER_PORT} is taken: another measurement is running on this computer`);
-    const products = path.join(workDir, 'driver-iPhoneSimulator');
-    if (!fs.existsSync(products)) {
-      execFileSync('unzip', ['-qo', DRIVER_JAR, 'driver-iPhoneSimulator/*', '-d', workDir]);
-      const built = path.join(products, 'Debug-iphonesimulator');
-      fs.readdirSync(built).filter((name) => name.endsWith('.zip')).forEach((name) => execFileSync('unzip', ['-qo', name], { cwd: built }));
-    }
+    const products = unpackDriver(DRIVER_JAR, workDir);
     child = spawn('xcodebuild', [
       'test-without-building', '-xctestrun', path.join(products, 'maestro-driver-ios-config.xctestrun'), '-destination', `id=${udid}`,
     ], { stdio: 'ignore', env: { ...process.env, TEST_RUNNER_PORT: String(DRIVER_PORT) } });
@@ -176,6 +184,16 @@ const footprintMb = (pid) => {
   return Math.round(Number(amount) * { KB: 1 / 1024, MB: 1, GB: 1024 }[unit]);
 };
 
+/** The raw recordings among the files `lsof -Fn` lists. */
+const rawRecordings = (listed) => listed.split('\n').filter((line) => /^n\/.*\/instruments[^/]*\.ktrace$/.test(line)).map((line) => line.slice(1));
+
+/** The files a recorder has open: a helper it starts is what writes. `lsof` and `pgrep` answer 1 when they find nothing. */
+const openFilesOf = (pid) => {
+  const said = (program, args) => spawnSync(program, args, { encoding: 'utf8' }).stdout ?? '';
+  const helpers = said('pgrep', ['-P', String(pid)]).split('\n').filter(Boolean);
+  return said('lsof', ['-p', [pid, ...helpers].join(','), '-Fn']);
+};
+
 const record = (udid, pid, trace) => {
   const started = `smooth.${process.pid}.${Date.now()}`;
   const waiting = spawn('notifyutil', ['-1', started], { stdio: 'ignore' });
@@ -189,8 +207,11 @@ const record = (udid, pid, trace) => {
     started: Promise.race([ended(waiting), recorderEnded.then(() => { throw new Error('Instruments stopped before recording'); })]),
     stop: async () => {
       waiting.kill();
+      // Instruments leaves the raw recording in the temp folder once it is in the trace: 100 to 350 MB a play.
+      const raw = rawRecordings(openFilesOf(recorder.pid));
       recorder.kill('SIGINT');
       await recorderEnded;
+      raw.forEach((file) => fs.rmSync(file, { force: true }));
     },
   };
 };
@@ -376,4 +397,4 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   return { use, play: (dir) => playOnce({ driver, udid, pkg }, flow, dir), stop };
 };
 
-module.exports = { analyse, centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, scrollTravel, whileRecording, why };
+module.exports = { analyse, centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, scrollTravel, unpackDriver, whileRecording, why };

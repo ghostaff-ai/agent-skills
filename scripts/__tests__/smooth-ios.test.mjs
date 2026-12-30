@@ -2,12 +2,13 @@
 // these pin the reading of its recordings and what the repo's install command is handed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const { centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, scrollTravel, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
+const { centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, rawRecordings, scrollTravel, unpackDriver, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
 
 test('a Simulator is told from an Android serial', () => {
   assert.equal(isSimulator('FDB90AD4-52AC-41C7-884E-76FB7B47AC7C'), true);
@@ -73,6 +74,37 @@ test('the recorder is stopped whether the play ends, fails or never starts', asy
   assert.equal(stopped, 2);
   await assert.rejects(whileRecording(recording(Promise.reject(new Error('stopped before recording'))), () => 'steps'), /before recording/);
   assert.equal(stopped, 3);
+});
+
+test('only the raw recording its own recorder holds open is taken for deletion', () => {
+  const listed = [
+    'p80355', 'fcwd', 'n/', 'ftxt', 'n/Applications/Xcode.app/Contents/SharedFrameworks/ktraceDT.framework/Versions/A/ktraceDT',
+    'f3', 'n/private/var/folders/1p/x/T/instrumentse85O2E.ktrace', 'f4', 'n/Users/me/kept.ktrace', '',
+  ].join('\n');
+  assert.deepEqual(rawRecordings(listed), ['/private/var/folders/1p/x/T/instrumentse85O2E.ktrace']);
+  assert.deepEqual(rawRecordings(''), []);
+});
+
+test('a driver found half gone is unpacked whole again', (t) => {
+  if (spawnSync('zip', ['-v']).status !== 0 || spawnSync('unzip', ['-v']).status !== 0) return t.skip('no zip here');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smooth-jar-'));
+  try {
+    const built = path.join(dir, 'src/driver-iPhoneSimulator/Debug-iphonesimulator');
+    fs.mkdirSync(path.join(built, 'runner.app'), { recursive: true });
+    fs.writeFileSync(path.join(built, 'runner.app/Info.plist'), 'plist');
+    fs.writeFileSync(path.join(built, '../config.xctestrun'), 'run');
+    execFileSync('zip', ['-qrm', 'runner.zip', 'runner.app'], { cwd: built });
+    execFileSync('zip', ['-qr', path.join(dir, 'driver.jar'), 'driver-iPhoneSimulator'], { cwd: path.join(dir, 'src') });
+    const work = path.join(dir, 'work');
+    const whole = ['Debug-iphonesimulator/runner.app/Info.plist', 'config.xctestrun'];
+    const missing = (products) => whole.filter((file) => !fs.existsSync(path.join(products, file)));
+    const products = unpackDriver(path.join(dir, 'driver.jar'), work);
+    assert.deepEqual(missing(products), []);
+    whole.forEach((file) => fs.rmSync(path.join(products, file)));
+    assert.deepEqual(missing(unpackDriver(path.join(dir, 'driver.jar'), work)), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the app is installed by the repo\'s own command, told which app, Simulator and JavaScript', () => {
