@@ -27,13 +27,8 @@ const flowsOf = (config, root) => {
   return { flows: { ...config.flows, ...own }, twice };
 };
 
-const actionProblem = (written) => {
-  const { ios, ...action } = written || {};
-  if (ios) {
-    const problem = actionProblem(ios);
-    if (problem) return `ios: ${problem}`;
-  }
-  const kinds = Object.keys(action);
+const actionProblem = (action) => {
+  const kinds = Object.keys(action || {});
   if (kinds.length !== 1 || !ACTIONS.includes(kinds[0])) return `one of ${ACTIONS.join(', ')}`;
   if (kinds[0] === 'scroll' && !(Number.isInteger(action.scroll) && action.scroll !== 0)) return 'scroll: how many times, negative to go up';
   if (kinds[0] === 'swipe' && !(action.swipe?.on && action.swipe?.times > 0)) return 'swipe: { "on": a testID, "times": n }';

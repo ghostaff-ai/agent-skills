@@ -315,9 +315,8 @@ and `"smooth:where": "node scripts/smooth/where.js"`. Then `.agents/smooth.confi
   (the same object), so two passes never edit one file. Either or both; a name only once.
   A step does one of `launch`, `tap` (a testID), `link`, `key`, `scroll` (n times; negative
   goes up) or `swipe` (`{ "on": testID, "times": n }`, sideways along a rail).
-  An iPhone has no back button: there `KEYCODE_BACK` is a finger from the left edge, which in a
-  screen of side-by-side pages changes page instead. Such a step also says what to do there:
-  `{ "key": "KEYCODE_BACK", "ios": { "tap": "header-back" } }`.
+  An iPhone has no back button: there `KEYCODE_BACK` taps the app's own, whose testID or
+  accessibility label is `ios.back` in the config (`"back": "Volver"`, or a list of them).
   `"neverRests": true` on a flow whose screen always has something moving.
 - `login.env` and the flow's `as` reach the Maestro flow as variables, with `APP_ID`.
   Never put a secret there. An app with no sign-in leaves `login` out.

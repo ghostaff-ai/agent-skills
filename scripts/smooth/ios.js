@@ -31,14 +31,16 @@ const REST_NS = 4e6;
 const sleep = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
 const isSimulator = (device) => /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(device ?? '');
 
-/** Centre of the first element on screen with this testID in a driver hierarchy, or null. */
-const centreIn = (element, testId, screen) => {
+const hasTestId = (testId) => ({ identifier }) => identifier === testId;
+
+/** Centre of the first element on screen that `is` the one, in a driver hierarchy, or null. */
+const centreIn = (element, is, screen) => {
   const { X, Y, Width, Height } = element.frame ?? {};
   const centre = [X + Width / 2, Y + Height / 2];
   const shown = Width > 0 && Height > 0 && centre[0] > 0 && centre[0] < screen.width && centre[1] > 0 && centre[1] < screen.height;
-  if (element.identifier === testId && shown) return centre;
+  if (is(element) && shown) return centre;
   for (const child of element.children ?? []) {
-    const found = centreIn(child, testId, screen);
+    const found = centreIn(child, is, screen);
     if (found) return found;
   }
   return null;
@@ -51,12 +53,9 @@ const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encodin
 /** Where each pass of a `scroll` starts and ends, as parts of the height: down, or up when negative (a chat is read upwards). */
 const scrollTravel = (times) => ({ from: times > 0 ? 0.75 : 0.3, to: times > 0 ? 0.3 : 0.75, times: Math.abs(times) });
 
-/** A step may say how it is done here when it is not as on Android: in a pager, a finger from the edge changes page instead of going back. */
-const onIos = ({ ios, ...action }) => ios ?? action;
-
-/** Android's back button, which an iPhone does not have: there it is a finger from the left edge. */
+/** Android's back button, which an iPhone does not have: there it is the app's own, by its testID or by what VoiceOver reads. */
 const BACK = 'KEYCODE_BACK';
-const backTravel = ({ width, height }) => ({ startX: 1, endX: width * 0.8, y: height / 2 });
+const isBack = (names) => ({ identifier, label }) => [names].flat().some((name) => name === identifier || name === label);
 
 /**
  * iOS asks «Open in …?» the first time a link opens an app, and nobody is there to answer.
@@ -67,7 +66,7 @@ const linkApproval = (link, pkg) => [
   `com.apple.CoreSimulator.CoreSimulatorBridge-->${link.split(':')[0]}`, '-string', pkg,
 ];
 
-const createDriver = (udid, pkg, workDir) => {
+const createDriver = (udid, pkg, workDir, back) => {
   const call = (endpoint, body) => {
     const post = body ? ['-X', 'POST', '-H', 'Content-Type: application/json', '-d', JSON.stringify(body)] : [];
     return execFileSync('curl', ['-sS', '--fail', '-m', '30', ...post, `http://127.0.0.1:${DRIVER_PORT}/${endpoint}`], {
@@ -118,15 +117,14 @@ const createDriver = (udid, pkg, workDir) => {
     do {
       const tree = screen();
       const size = sizeOf(tree);
-      const shown = size && testIds.find((testId) => centreIn(tree, testId, size));
-      if (shown) return { testId: shown, centre: centreIn(tree, shown, size), size };
+      const shown = size && testIds.find((testId) => centreIn(tree, hasTestId(testId), size));
+      if (shown) return { testId: shown, centre: centreIn(tree, hasTestId(shown), size), size };
       sleep(1);
     } while (Date.now() < until);
     throw new Error(`None of ${testIds.join(', ')} appeared on ${udid}`);
   };
   /** What the step will do, found BEFORE its clock starts: looking for a testID stalls the app. */
-  const prepare = (written) => {
-    const action = onIos(written);
+  const prepare = (action) => {
     if (action.tap) {
       const [x, y] = findAny([action.tap], 30).centre;
       return () => call('touch', { x, y });
@@ -151,9 +149,11 @@ const createDriver = (udid, pkg, workDir) => {
       return () => simctl('openurl', udid, action.link);
     }
     if (action.key === BACK) {
-      const { width, height } = sizeOf(screen());
-      const { startX, endX, y } = backTravel({ width, height });
-      return () => call('swipe', { startX, startY: y, endX, endY: y, duration: 0.2 });
+      if (!back) throw new Error('This repo has no `ios.back` in .agents/smooth.config.json: say there the testID or the accessibility label of the app\'s back button');
+      const tree = screen();
+      const centre = centreIn(tree, isBack(back), sizeOf(tree));
+      if (!centre) throw new Error(`No button called ${[back].flat().join(' or ')} to go back with on ${udid}`);
+      return () => call('touch', { x: centre[0], y: centre[1] });
     }
     throw new Error(`A Simulator cannot play ${JSON.stringify(action)} yet`);
   };
@@ -341,7 +341,7 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   const work = path.join(os.tmpdir(), `smooth-driver-${os.userInfo().uid}`);
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(out, { recursive: true });
-  const driver = tools.createDriver(udid, pkg, work);
+  const driver = tools.createDriver(udid, pkg, work, config.ios?.back);
   let installed = null;
   let running = false;
   const stop = () => {
@@ -376,4 +376,4 @@ const prepareSimulator = ({ udid, app, out, config, flow, maestroLogin }, tools 
   return { use, play: (dir) => playOnce({ driver, udid, pkg }, flow, dir), stop };
 };
 
-module.exports = { analyse, backTravel, centreIn, installWith, isSimulator, judgeSteps, linkApproval, longestMs, onIos, parseSamples, prepareSimulator, scrollTravel, whileRecording, why };
+module.exports = { analyse, centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, scrollTravel, whileRecording, why };

@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const { backTravel, centreIn, installWith, isSimulator, judgeSteps, linkApproval, longestMs, onIos, parseSamples, prepareSimulator, scrollTravel, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
+const { centreIn, hasTestId, installWith, isBack, isSimulator, judgeSteps, linkApproval, longestMs, parseSamples, prepareSimulator, scrollTravel, whileRecording } = createRequire(import.meta.url)('../smooth/ios.js');
 
 test('a Simulator is told from an Android serial', () => {
   assert.equal(isSimulator('FDB90AD4-52AC-41C7-884E-76FB7B47AC7C'), true);
@@ -18,8 +18,8 @@ test('a Simulator is told from an Android serial', () => {
 test('on a Simulator a tap lands on the testID that is on screen, not on its twin beside it', () => {
   const at = (X, identifier) => ({ identifier, frame: { X, Y: 100, Width: 100, Height: 50 } });
   const tree = { frame: { X: 0, Y: 0, Width: 400, Height: 800 }, children: [at(500, 'card'), { children: [at(20, 'card')] }] };
-  assert.deepEqual(centreIn(tree, 'card', { width: 400, height: 800 }), [70, 125]);
-  assert.equal(centreIn(tree, 'nope', { width: 400, height: 800 }), null);
+  assert.deepEqual(centreIn(tree, hasTestId('card'), { width: 400, height: 800 }), [70, 125]);
+  assert.equal(centreIn(tree, hasTestId('nope'), { width: 400, height: 800 }), null);
 });
 
 test('a time profile is read through its back references, and each step gets its own samples', () => {
@@ -49,16 +49,13 @@ test('a scroll goes down, or up when its count is negative', () => {
   assert.deepEqual(scrollTravel(-2), { from: 0.3, to: 0.75, times: 2 });
 });
 
-test('going back is a finger from the left edge across most of the screen, level all the way', () => {
-  const { startX, endX, y } = backTravel({ width: 400, height: 800 });
-  assert.ok(startX < 5, 'iOS takes it for going back only from the very edge');
-  assert.ok(endX > 200, 'and lets go of the screen when it stops before the middle');
-  assert.equal(y, 400);
-});
-
-test('a step is played as it says for iOS, or else as on Android', () => {
-  assert.deepEqual(onIos({ key: 'KEYCODE_BACK', ios: { tap: 'header-back' } }), { tap: 'header-back' });
-  assert.deepEqual(onIos({ key: 'KEYCODE_BACK' }), { key: 'KEYCODE_BACK' });
+test('going back is the app\'s own button, by its testID or by what it is called', () => {
+  const at = (X, more) => ({ ...more, frame: { X, Y: 50, Width: 40, Height: 40 } });
+  const screen = { width: 400, height: 800 };
+  const tree = (button) => ({ frame: { X: 0, Y: 0, Width: 400, Height: 800 }, children: [at(300, { label: 'Share' }), at(10, button)] });
+  assert.deepEqual(centreIn(tree({ label: 'Back' }), isBack('Back'), screen), [30, 70]);
+  assert.deepEqual(centreIn(tree({ identifier: 'header-back' }), isBack(['Back', 'header-back']), screen), [30, 70]);
+  assert.equal(centreIn(tree({ label: 'Close' }), isBack('Back'), screen), null);
 });
 
 test('a link is approved for its own scheme and the app being measured, so iOS does not stop to ask', () => {

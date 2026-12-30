@@ -170,8 +170,8 @@ flow expects. Then `--app <dir with the .app> --js <dir with the JavaScript>` in
 of `--apk`, or `--app … --before <js dir> --after <js dir>`.
 
 It was run again on a Mac on 2026-12-29, ten plays in a row of a flow of nine steps. A
-Simulator plays `link` and `KEYCODE_BACK` (a finger from the left edge, or what the step
-says under `ios`), and cannot play `launch` or another `key` yet.
+Simulator plays `link` and `KEYCODE_BACK` (it taps the app's back button, `ios.back` in the
+config), and cannot play `launch` or another `key` yet.
 
 **Boot it inside the measuring turn, never before**: one left booted while its measurement
 waited in the queue took a 12-core Mac to a load of 356 and slowed everybody's tests.
