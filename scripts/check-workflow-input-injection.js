@@ -29,8 +29,9 @@
 //   }
 // The baseline lists sites accepted when the check was adopted, each as a key
 // string or `{ "key": ..., "reason": ... }`. It may only SHRINK: a new site fails,
-// and so does an entry that matches nothing. A file the YAML reader cannot read
-// fails too — this is a security gate, so it never skips what it cannot see.
+// and so does an entry that matches nothing. A file the YAML reader cannot read, or
+// a `${{` with no end, fails too — this is a security gate, so it never skips what it
+// cannot see.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -51,13 +52,30 @@ const UNTRUSTED = [
   'github\\.event\\.workflow_run\\.(?:head_branch|head_commit|display_title)',
   'github\\.head_ref',
 ];
-// An expression runs to its `}}`, not its first `}`: `format('--v={0}', inputs.v)`
-// holds braces of its own, and stopping at them would miss the input inside.
-const EXPRESSION = /\$\{\{[\s\S]*?\}\}/g;
+// Where an expression ends, by the runner's own rule: at the first `}}` outside a
+// '…' string (a quote inside one is written '', which this reads as two strings).
+// Both `format('--v={0}', inputs.v)` and `format('}}{0}', inputs.v)` hold braces of
+// their own, and stopping at them would miss the input that follows.
+const EXPRESSION = /\$\{\{(?:'[^']*'|[^'])*?\}\}/y;
 const UNTRUSTED_REF = new RegExp(`(?<![\\w.-])(?:${UNTRUSTED.join('|')})\\b`);
 
-/** The attacker-controllable `${{ }}` expressions in a piece of code. */
-const untrustedExpressions = (code) => (code.match(EXPRESSION) ?? []).filter((e) => UNTRUSTED_REF.test(e));
+/** A `${{` with no end. GitHub refuses such a workflow; what it would have run cannot be told. */
+class UnclosedExpressionError extends Error {}
+
+/** Every `${{ }}` expression in a piece of code. Throws on one that is never closed. */
+function expressions(code) {
+  const out = [];
+  for (let at = code.indexOf('${{'); at !== -1; at = code.indexOf('${{', EXPRESSION.lastIndex)) {
+    EXPRESSION.lastIndex = at;
+    const match = EXPRESSION.exec(code);
+    if (!match) throw new UnclosedExpressionError(code.slice(at).split('\n')[0]);
+    out.push(match[0]);
+  }
+  return out;
+}
+
+/** The attacker-controllable ones. */
+const untrustedExpressions = (code) => expressions(code).filter((e) => UNTRUSTED_REF.test(e));
 
 function settings(root) {
   const cfg = checksConfig(root, 'workflowInjection');
@@ -83,7 +101,7 @@ function stepCode(step) {
   return null;
 }
 
-/** Every flagged site under `workflowsDir`. Throws, naming the file, on one it cannot read. */
+/** Every flagged site under `workflowsDir`. Throws, naming the place, on what it cannot read. */
 function findings(workflowsDir = settings(repoRoot()).workflowsDir) {
   const out = [];
   for (const file of workflowFiles(workflowsDir)) {
@@ -99,9 +117,17 @@ function findings(workflowsDir = settings(repoRoot()).workflowsDir) {
         (job?.steps ?? []).forEach((step, index) => {
           const code = stepCode(step);
           if (code === null) return;
-          for (const hit of untrustedExpressions(code)) {
-            out.push({ file, jobName, step: step.name || `steps[${index}]`, hit });
+          const where = { file, jobName, step: step.name || `steps[${index}]` };
+          let hits;
+          try {
+            hits = untrustedExpressions(code);
+          } catch (err) {
+            if (!(err instanceof UnclosedExpressionError)) throw err;
+            throw new UnclosedExpressionError(
+              `${where.file} → ${where.jobName} → ${where.step}: a \${{ that is never closed\n    ${err.message}`,
+            );
           }
+          for (const hit of hits) out.push({ ...where, hit });
         });
       }
     }
@@ -131,6 +157,12 @@ function main(argv = process.argv.slice(2), { root = repoRoot(), stdout = proces
       stderr.write(`check-workflow-input-injection: no workflows folder at ${path.relative(root, err.message) || err.message}\n`
         + 'Nothing was checked. Set `workflowInjection.workflowsDir` in .agents/checks.config.json to where\n'
         + 'the workflows are, or do not run this check in a repo that has none.\n');
+      return 1;
+    }
+    if (err instanceof UnclosedExpressionError) {
+      stderr.write(`check-workflow-input-injection: ${err.message}\n`
+        + "It ends at the first }} outside a '…' string, so look for a missing }} or quote.\n"
+        + 'GitHub refuses the workflow too. This cannot be baselined.\n');
       return 1;
     }
     if (!(err instanceof YamlSubsetError)) throw err;
