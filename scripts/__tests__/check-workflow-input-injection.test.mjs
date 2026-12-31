@@ -86,6 +86,38 @@ test('an input inside format(), whose braces end before the expression does, is 
   assert.match(r.stderr, /format\('--v=\{0\}', inputs\.v\) \|\| '' \}\}/);
 });
 
+// The runner ends an expression at the first `}}` outside a '…' string, where '' is a
+// quote inside one. Ending it sooner hides whatever comes after from this check.
+test('a }} inside a quoted string does not end the expression', () => {
+  const whole = [
+    "${{ format('}}{0}', inputs.v) }}",
+    "${{ format('it''s }} {0}', inputs.v) }}",
+    "${{ inputs.v || '}}' }}",
+  ];
+  for (const expression of whole) {
+    const r = check(repo({ 'a.yml': wf(`      - run: |\n          tool ${expression} && echo done\n`) }));
+    assert.equal(r.status, 1, `${expression} passed: ${r.stdout}`);
+    assert.ok(r.stderr.includes(`    ${expression}\n`), `reported whole: ${r.stderr}`);
+  }
+});
+
+test('a quote outside an expression changes nothing about the ones around it', () => {
+  const code = "echo 'it' isn't ${{ github.sha }} '}}' ${{ inputs.a }}${{ inputs.b }}";
+  const r = check(repo({ 'a.yml': wf(`      - run: |\n          ${code}\n`) }));
+  assert.equal(r.status, 1);
+  assert.deepEqual(r.stderr.match(/^ {4}\$\{\{.*$/gm), ['    ${{ inputs.a }}', '    ${{ inputs.b }}']);
+});
+
+test('an expression that never ends fails, baselined or not: what it holds cannot be told', () => {
+  for (const code of ['echo ${{ inputs.v', "echo ${{ github.sha || 'open }} ${{ inputs.v }}", 'echo ${{ github.sha }']) {
+    const files = { 'a.yml': wf(`      - name: Summary\n        run: |\n          ${code}\n`) };
+    const r = check(repo(files));
+    assert.equal(r.status, 1, `${code} passed: ${r.stdout}`);
+    assert.match(r.stderr, /a\.yml → backfill → Summary: a \$\{\{ that is never closed/);
+    assert.equal(check(repo(files), '--update-baseline').status, 1, 'nor can it be recorded as accepted');
+  }
+});
+
 test('a name that merely ends in "inputs" is not an input', () => {
   const r = check(repo({ 'a.yml': wf(`      - run: echo \${{ needs.plan.outputs.inputs }} \${{ steps.x.outputs.my-inputs }}\n`) }));
   assert.equal(r.status, 0, r.stderr);
