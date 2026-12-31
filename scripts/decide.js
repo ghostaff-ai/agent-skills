@@ -214,6 +214,23 @@ function decide(s) {
 
   // --- verification, continued ---------------------------------------------
   if (s.ciWillRun && (s.checks.state === 'none' || s.checks.state === 'pending')) {
+    // Cancelled is the usual one. Waited on, not handed back at once: a newer run for
+    // the same head cancels the older one, and shows up in the list moments later.
+    // Named in the log from the first look, so nobody waits out the timeout to learn it.
+    const unsettled = s.checks.unsettled || [];
+    const lanes = unsettled.map((c) => `${c.name} (${c.state.toLowerCase()})`).join(', ');
+    if (s.checksDeadlinePassed && unsettled.length) {
+      return {
+        exit: EXIT.NEEDS_HUMAN,
+        why: `a required lane has no result: ${lanes}`,
+        detail: [
+          ...unsettled.map((c) => `  · ${c.name} (${c.state.toLowerCase()})\n    ${c.link}`),
+          '',
+          '  It neither passed nor failed, so it says nothing about the PR. A cancelled run',
+          '  does not start again by itself: `gh run rerun <run-id>`, then re-run this.',
+        ].join('\n'),
+      };
+    }
     if (s.checksDeadlinePassed) {
       return {
         exit: EXIT.NEEDS_HUMAN,
@@ -227,7 +244,12 @@ function decide(s) {
             '  Investigate by hand — a lane may be starved of runners.',
       };
     }
-    return { action: ACTION.WAIT_CHECKS, why: `checks are ${s.checks.state}` };
+    return {
+      action: ACTION.WAIT_CHECKS,
+      why: unsettled.length
+        ? `a required lane has no result: ${lanes} — waiting for one (a cancelled run needs \`gh run rerun <run-id>\`)`
+        : `checks are ${s.checks.state}`,
+    };
   }
 
   // --- review, continued -----------------------------------------------------

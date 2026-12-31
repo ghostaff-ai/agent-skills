@@ -663,6 +663,11 @@ function skipBlocks(check, causedRuns, requiredLanes) {
  * one workflow on a PR, their checks register independently, and a fast
  * workflow can report all-green before a slower one has registered anything —
  * without this, that moment reads as a mergeable PR.
+ *
+ * A required lane that ended in anything but SUCCESS, a failure or a skip is
+ * `unsettled`, and pending too. CANCELLED is the common one: nothing says the diff
+ * is bad, so it is not red, and nothing says it is good. It is asked as "not
+ * SUCCESS", never as a list of bad states, so one GitHub adds later cannot merge.
  */
 function checksVerdict(checks, { requiredLanes = [] } = {}) {
   const skipped = checks.filter((c) => c.state === 'SKIPPED');
@@ -682,12 +687,15 @@ function checksVerdict(checks, { requiredLanes = [] } = {}) {
   // diff dispatched nothing has not been verified, and `ciWillRun` decides what
   // that means.
   const missing = requiredLanes.filter((lane) => !checks.some((c) => c.name === lane));
-  if (!live.length && !blockingSkips.length) return { state: 'none', failures: [], missing };
+  const accountedFor = ['SUCCESS', 'SKIPPED', ...HARD_FAILURE, ...STILL_RUNNING];
+  const unsettled = checks.filter((c) => requiredLanes.includes(c.name) && !accountedFor.includes(c.state));
+  if (!live.length && !blockingSkips.length) return { state: 'none', failures: [], missing, unsettled };
 
   const failures = [...live.filter((c) => HARD_FAILURE.includes(c.state)), ...blockingSkips];
-  if (failures.length) return { state: 'red', failures, missing };
+  if (failures.length) return { state: 'red', failures, missing, unsettled };
   const pending = live.filter((c) => STILL_RUNNING.includes(c.state));
-  return { state: pending.length || missing.length ? 'pending' : 'green', failures: [], missing };
+  const waiting = pending.length || missing.length || unsettled.length;
+  return { state: waiting ? 'pending' : 'green', failures: [], missing, unsettled };
 }
 
 function observeChecks(pr, requiredLanes) {

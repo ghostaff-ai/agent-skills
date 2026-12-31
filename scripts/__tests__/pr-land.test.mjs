@@ -580,6 +580,33 @@ test('NEUTRAL is still ignored, and an empty list is still `none`', () => {
   );
 });
 
+test('a cancelled required lane is not settled, whatever passed around it', () => {
+  const lane = 'Lint + Unit';
+  const cancelled = { name: lane, state: 'CANCELLED', link: CI_RUN + '1' };
+  const build = { name: 'Next.js lint + build', state: 'SUCCESS', link: WEB_RUN + '1' };
+  for (const checks of [
+    [cancelled, build],
+    [cancelled],
+    // The same lane in a run of another event, where it passed: `gh` lists both.
+    [cancelled, { ...cancelled, state: 'SUCCESS', link: CI_RUN + '2' }],
+  ]) {
+    const v = checksVerdict(checks, { requiredLanes: [lane] });
+    assert.equal(v.state, 'pending');
+    assert.deepEqual(v.unsettled, [cancelled]);
+  }
+  const rerun = checksVerdict([{ ...cancelled, state: 'SUCCESS' }, build], { requiredLanes: [lane] });
+  assert.equal(rerun.state, 'green', '`gh` lists only the newest attempt of a run');
+  assert.deepEqual(rerun.unsettled, []);
+});
+
+test('a cancelled check nobody requires still blocks nothing', () => {
+  const v = checksVerdict([
+    { name: 'advisory', state: 'CANCELLED', link: CI_RUN + '1' },
+    { name: 'Next.js lint + build', state: 'SUCCESS', link: WEB_RUN + '1' },
+  ], { requiredLanes: ['Next.js lint + build'] });
+  assert.equal(v.state, 'green');
+});
+
 test('requiredLanes is opt-in: an empty list keeps the run-level rule alone', () => {
   const stale = [
     // The residual case the run-level signal cannot see: the failed upstream was

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { decide, EXIT, ACTION } = require('../decide.js');
-const { baseMovement } = require('../pr-land.js');
+const { baseMovement, checksVerdict } = require('../pr-land.js');
 
 // The point of extracting decide(): the ENTIRE decision table is now testable
 // with no network, no git, no gh. The pipeline version could only be tested by
@@ -203,6 +203,51 @@ test('a required lane that never reported is named at the deadline, not guessed 
   assert.equal(d.exit, EXIT.NEEDS_HUMAN);
   assert.ok(d.detail.includes(missing));
   assert.match(d.detail, /mirror/);
+});
+
+// A required lane lets a PR through on SUCCESS and on nothing else. Read through both
+// halves, `checksVerdict` and `decide`, because the hole was between them: CANCELLED was
+// neither a failure nor still running, so what was left read as green.
+const LANE = 'Lint + Unit';
+const RUN = 'https://github.com/o/r/actions/runs/';
+/** What the table answers when the required lane is in `state` and another check passed. */
+const withLane = (state, patch = {}) => decide(withState({
+  checks: checksVerdict([
+    { name: LANE, state, link: `${RUN}1/job/1` },
+    { name: 'Build', state: 'SUCCESS', link: `${RUN}2/job/2` },
+  ], { requiredLanes: [LANE] }),
+  ...patch,
+}));
+
+test('a required lane merges on SUCCESS, and in no other state GitHub reports', () => {
+  assert.equal(withLane('SUCCESS').action, ACTION.MERGE);
+  for (const state of ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'SKIPPED']) {
+    assert.equal(withLane(state).exit, EXIT.CI_RED, state);
+  }
+  for (const state of [
+    'CANCELLED', 'STALE', 'STARTUP_FAILURE', 'NEUTRAL', 'ERROR', 'EXPECTED',
+    'QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED', 'A_STATE_ADDED_LATER',
+  ]) {
+    assert.equal(withLane(state).action, ACTION.WAIT_CHECKS, state);
+  }
+});
+
+test('a cancelled required lane never reaches the merge queue, nor a spent review budget\'s merge', () => {
+  const queue = { enabled: true, inQueue: false, merged: false, failures: [] };
+  assert.equal(withLane('CANCELLED', { queue }).action, ACTION.WAIT_CHECKS);
+  const spent = { maxReviewRounds: 1, roundsExhausted: 'merge', review: { state: 'changes_requested', rounds: 1, body: '' } };
+  assert.equal(withLane('SUCCESS', spent).action, ACTION.MERGE);
+  assert.equal(withLane('CANCELLED', spent).action, ACTION.WAIT_CHECKS);
+});
+
+test('the wait for a cancelled required lane names it, and how to run it again', () => {
+  assert.match(withLane('CANCELLED').why, /Lint \+ Unit \(cancelled\)/);
+  const d = withLane('CANCELLED', { checksDeadlinePassed: true });
+  assert.equal(d.exit, EXIT.NEEDS_HUMAN);
+  assert.match(d.detail, /Lint \+ Unit \(cancelled\)/);
+  assert.match(d.detail, /gh run rerun/);
+  assert.ok(d.detail.includes(`${RUN}1/job/1`));
+  assert.doesNotMatch(d.detail, /starved of runners/, 'the cause is known');
 });
 
 // --- review -----------------------------------------------------------------
