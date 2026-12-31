@@ -22,7 +22,7 @@ kill_by_pattern="${cmd_start}(pkill|killall)([[:space:]]|\$)|${cmd_start}pgrep[[
 lander_shaped='pr[-:]land|pnpm|(^|[^a-z])node([^a-z_-]|$)'
 
 if grep -Eq "$kill_by_pattern" <<<"$cmd" && grep -Eq "$lander_shaped" <<<"$cmd"; then
-  jq -n --arg reason "Refused: a pattern-wide kill naming pr-land/pnpm/node also kills every other worktree's lander and can self-match this shell. Stop YOUR lander with scripts/pr-land-bg.sh --kill (it resolves /proc/<pid>/cwd and touches only this worktree). For any other process, find it with 'ps -eo pid,args', confirm ownership with 'readlink /proc/<pid>/cwd', and kill that pid alone." \
+  jq -n --arg reason "Refused: a pattern-wide kill naming pr-land/pnpm/node also kills every other worktree's lander and can self-match this shell. Stop YOUR lander with scripts/pr-land-bg.sh --kill (it reads each lander's folder and touches only this worktree). For any other process, find it with 'ps -eo pid,args', confirm ownership with 'readlink /proc/<pid>/cwd' (macOS: 'lsof -a -p <pid> -d cwd'), and kill that pid alone." \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}'
 fi
 exit 0

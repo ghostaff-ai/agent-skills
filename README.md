@@ -74,7 +74,8 @@ multiple projects as a git submodule so a single copy is the source of truth.
   clean, its HEAD is on `origin/<base>` and no submodule holds unpushed commits or a stash, then stops its lander, frees its slot, closes its
   window, removes the worktree, prunes, and `branch -d`. Never `worktree remove --force`.
 - **scripts/pr-land-bg.sh** — runs `pnpm pr:land` in a tmux session that survives, and
-  stops only this worktree's lander (`--kill`), never another's.
+  stops only this worktree's lander (`--kill`), never another's. macOS and Linux. Exit **3**:
+  it could not tell whose a lander is, so it stopped (or started) nothing on a guess.
 - **scripts/ideas-review-order.js** — ideas by last review, oldest first, from git history
   and `Reviewed-Idea:` trailers. `review-ideas`' queue.
 - **scripts/enhance-measure.js** — `enhance-repo`'s evidence as JSON: churn × size × fix
