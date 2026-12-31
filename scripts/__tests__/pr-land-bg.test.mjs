@@ -120,6 +120,8 @@ test('--status lists this worktree\'s lander and nobody else\'s; --kill stops th
   // Run here and name the script, but are not landers: an agent's prompt looks like this.
   const mention = await box.start(here, process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'about scripts/pr-land.js']);
   const quoted = await box.start(here, process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'scripts/pr-land.js']);
+  const inline = await box.start(here, process.execPath, ['--eval=setInterval(()=>{},1000)', 'scripts/pr-land.js']);
+  const printed = await box.start(here, process.execPath, ['--print', '--eval=setInterval(()=>{},1000)', 'scripts/pr-land.js']);
 
   const status = box.run(here, '--status');
   assert.equal(status.status, 0, status.stderr);
@@ -130,11 +132,33 @@ test('--status lists this worktree\'s lander and nobody else\'s; --kill stops th
   assert.equal(kill.status, 0, kill.stderr);
   assert.match(kill.stdout, new RegExp(`stopped ${mine.pid}\\b`));
   await until('the lander stops', () => !running(mine));
-  for (const other of [theirs, mention, quoted]) assert.ok(running(other), `${other.spawnargs.join(' ')} was stopped`);
+  for (const other of [theirs, mention, quoted, inline, printed]) assert.ok(running(other), `${other.spawnargs.join(' ')} was stopped`);
 
   const after = box.run(here, '--status');
   assert.equal(after.status, 1, after.stderr);
   assert.match(after.stdout, /no lander running/);
+});
+
+test('node running code of its own is not a lander, however the flag is spelled', async (t) => {
+  const box = sandbox(t);
+  const here = box.repo('here');
+  // A process of this worktree's, whose command line `ps` reports as each of these.
+  const { pid } = await box.start(here, process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  const statusOf = (args) => {
+    box.stub('ps', `echo "${pid} $(id -u) node ${args}"`);
+    return box.run(here, '--status').status;
+  };
+  for (const flags of ['', '--no-warnings ', '--title=--eval ', '--env-file=.env --no-warnings ']) {
+    assert.equal(statusOf(`${flags}scripts/pr-land.js`), 0, `a lander: node ${flags}`);
+  }
+  assert.equal(statusOf('scripts/pr-land.js --eval=x'), 0, "a flag after the script is the script's");
+  for (const flags of [
+    '--eval=f()', '--eval f()', '-e f()', '--print=f()', '--print f()', '-p f()', '-pe f()',
+    '--print --eval=f()', '-p --eval=f()', '--input-type=module --eval=f()', '--eval=f() --no-warnings',
+    '--title=scripts/pr-land.js --eval=f()', '--interactive', '-i',
+  ]) {
+    assert.equal(statusOf(`${flags} scripts/pr-land.js`), 1, `not a lander: node ${flags}`);
+  }
 });
 
 test('with no lander, --status exits 1 and --kill has nothing to do', (t) => {
@@ -210,6 +234,25 @@ test('a lander whose folder cannot be read is not guessed at: nothing stopped, n
     assert.doesNotMatch(r.stdout, /no lander/);
   }
   assert.ok(running(unknown));
+});
+
+test('a lander that ends while it is being looked at is gone, not "cannot tell"', async (t) => {
+  const box = sandbox(t);
+  const here = box.repo('here');
+  // `sleep` never collects its child, so the ended lander stays in the process table.
+  const pidFile = path.join(box.base, 'pid');
+  await box.start(here, 'sh', ['-c', `'${process.execPath}' scripts/pr-land.js & echo $! > '${pidFile}'; exec sleep 60`]);
+  await until('the lander starts', () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').endsWith('\n'));
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  process.kill(pid, 'SIGKILL');
+  const stat = () => spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+  await until('the lander ends', () => stat().startsWith('Z'));
+
+  // The list was read a moment before it ended.
+  box.stub('ps', `case "$*" in -A*) echo "${pid} $(id -u) node scripts/pr-land.js" ;; *) PATH='${process.env.PATH}' exec ps "$@" ;; esac`);
+  const r = box.run(here, '--status');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /no lander running/);
 });
 
 test('a process list that cannot be read is an error, never "no lander"', (t) => {

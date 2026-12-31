@@ -17,14 +17,16 @@
 #
 # Exit: 0 reaped (or nothing left to reap) · 1 usage/config error ·
 #       2 refused: the worktree is dirty, its HEAD is not on origin/<base>, a
-#         submodule holds unpushed commits or a stash, or one of these cannot be read.
+#         submodule holds unpushed commits or a stash, one of these cannot be read, or
+#         pr-land-bg.sh could not tell whether a lander is still running there.
 set -euo pipefail
 
 # Consumers reach this file through a symlink into the .agents/_shared submodule;
 # resolve it so the library is found next to the real file.
 _self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+SCRIPTS_DIR="$(cd "$(dirname "$_self")" && pwd)"
 # shellcheck source=lib/submodule-work.sh
-source "$(cd "$(dirname "$_self")" && pwd)/lib/submodule-work.sh"
+source "$SCRIPTS_DIR/lib/submodule-work.sh"
 
 usage() { sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -97,9 +99,15 @@ if [[ -n "$UNPUSHED" ]]; then
   exit 2
 fi
 
-# The lander first: a lander still polling would see its tree vanish.
-if [[ -x "$WORKTREE/scripts/pr-land-bg.sh" ]]; then
-  run bash -c 'cd "$1" && scripts/pr-land-bg.sh --kill' _ "$WORKTREE" || true
+# The lander first: a lander still polling would see its tree vanish. `--kill` exits 0 both
+# when it stopped one and when there was none. Anything else (3: it cannot tell whose a lander
+# is) leaves open that one is running here, so nothing is deleted. The script beside this one,
+# not the worktree's: that copy is as old as its branch, and may not run on this machine.
+LANDER_EXIT=0
+run bash -c 'cd "$1" && bash "$2" --kill' _ "$WORKTREE" "$SCRIPTS_DIR/pr-land-bg.sh" || LANDER_EXIT=$?
+if [[ $LANDER_EXIT -ne 0 ]]; then
+  echo "agent-reap: REFUSED — cannot tell whether a lander is still running in $WORKTREE (pr-land-bg.sh --kill: exit $LANDER_EXIT, its reason is above); nothing was deleted" >&2
+  exit 2
 fi
 if [[ -f "$WORKTREE/scripts/agent-env.sh" ]]; then
   run bash -c 'cd "$1" && source scripts/agent-env.sh --clean' _ "$WORKTREE" || true
