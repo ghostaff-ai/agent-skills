@@ -83,7 +83,8 @@ const { decide, EXIT, ACTION } = require('./decide.js');
 //     "hardStop": [{ "pattern": "^firestore\\.rules$", "why": "security rules" }],
 //     "sharedBlastRadius": ["packages/shared/", "pnpm-lock.yaml"],
 //     "rebaseRadius": ["firestore.rules"],       // a move here always rebases
-//     "integrationCheck": { "command": "pnpm -s typecheck", "timeoutMs": 900000 }
+//     "integrationCheck": { "command": "pnpm -s typecheck", "timeoutMs": 900000 },
+//     "afterRebase": { "command": "bash scripts/renumber.sh --fix" }
 //   }
 //
 // `pattern` is a JS regex SOURCE string (not /slashes/); add "flags" for /i.
@@ -122,6 +123,10 @@ const DEFAULTS = {
   // base moved only through `sharedBlastRadius`. null keeps the old answer to
   // such a move — a rebase, which re-runs every CI lane and the review.
   integrationCheck: null,
+  // A command run after pr:land's own rebase, before its push (null: none). It may
+  // commit (a migration renumbered past the base's newest); a non-zero exit stops the
+  // run with nothing pushed.
+  afterRebase: null,
   pollIntervalMs: 20_000,
   checksTimeoutMs: 90 * 60 * 1000,
   queueTimeoutMs: 90 * 60 * 1000,
@@ -215,6 +220,12 @@ function loadConfig(repoRoot = process.cwd()) {
       throw new Error(`${CONFIG_FILENAME}: integrationCheck must be null or { "command": "<shell command>" }`);
     }
     merged.integrationCheck = { timeoutMs: 15 * 60 * 1000, maxAgeMs: 30 * 60 * 1000, ...ic };
+  }
+  if (merged.afterRebase !== null) {
+    const command = merged.afterRebase?.command;
+    if (typeof command !== 'string' || !command.trim()) {
+      throw new Error(`${CONFIG_FILENAME}: afterRebase must be null or { "command": "<shell command>" }`);
+    }
   }
   merged.configFound = fs.existsSync(file);
   return merged;
@@ -861,6 +872,16 @@ function rebaseOnto(upstream) {
   }
 }
 
+/** Runs the repo's `afterRebase` command on the rebased branch. The rebase is kept when it fails: only the push is not done. */
+function runAfterRebase(afterRebase) {
+  if (!afterRebase) return;
+  try {
+    sh(afterRebase.command);
+  } catch (err) {
+    throw new Error(`rebased, but afterRebase (\`${afterRebase.command}\`) failed — fix by hand, then re-run.\n${err.message}`);
+  }
+}
+
 /**
  * One check at a time per clone. Each is a full install plus every typecheck and
  * test runner, and parallel workers landing together (all worktrees of one clone)
@@ -1005,6 +1026,7 @@ function act(action, s) {
     case ACTION.REBASE: {
       if (DRY_RUN) return log('  [dry-run] would rebase');
       rebaseOnto(`origin/${CONFIG.baseBranch}`);
+      runAfterRebase(CONFIG.afterRebase);
       sh(`git push --force-with-lease origin ${s.branch.name}`);
       return log('  rebased and pushed — CI and review re-run against the new head');
     }
@@ -1203,5 +1225,5 @@ module.exports = {
   loadConfig, decide, hardStopHits, ciCovers, gatesFor, requiredLanesFor, baseMovement, touches, reviewFor,
   integrationVerdictPath, readIntegrationVerdictFile, judgeIntegrationVerdict,
   integrationScratchRoot, runIntegrationCheck, killProcessesUnder, INTEGRATION_CHECK_CANNOT_RUN,
-  checksVerdict, runIdOf, queueStateFrom, pickBranchPr, headCarriesWorkBeyond, rebaseOnto,
+  checksVerdict, runIdOf, queueStateFrom, pickBranchPr, headCarriesWorkBeyond, rebaseOnto, runAfterRebase,
 };

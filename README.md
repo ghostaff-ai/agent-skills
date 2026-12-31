@@ -230,6 +230,10 @@ review gate rather than silently auto-merging something it never declared.
   handed over before the check runs. Checks run one at a time per clone (parallel workers
   share it), and a command that exits **3** — or times out — is recorded as *could not run*
   and handed to a human, never reported as a broken merge.
+- `afterRebase` (`{ "command": "…" }`) runs after a rebase `pr:land` made itself and before its
+  push, for a repair only the moved base makes necessary, such as giving a migration the next
+  free version. It may commit, and must leave the tree clean. A non-zero exit stops the run with
+  the rebase kept and nothing pushed. It does not run on a rebase made by hand.
 - With no `integrationCheck`, only the **base** side rebases; the PR's own side of a radius
   is not verified before the merge at all, because a rebase cannot remove that trigger.
 - **A merge queue on the base replaces all of the staleness rules above.** `pr:land` reads
