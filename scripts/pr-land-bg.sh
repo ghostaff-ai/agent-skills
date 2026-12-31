@@ -70,15 +70,22 @@ find_landers() {
 # Is this command line, as `ps` joins it, a lander? Two shapes: the node process
 # (`node [--flags] [<dir>/]scripts/pr-land.js …`), and the `sh -c` pnpm wraps it in.
 # Nothing may come before the script but flags, so `node -e … scripts/pr-land.js`
-# is not one. `ps` does not say where an argument ends, so a <dir> with spaces is
-# only understood when it is this worktree's own.
+# is not one; nor is it when a flag has node run something else (`--eval=…`).
+# `ps` does not say where an argument ends, so a <dir> with spaces is only
+# understood when it is this worktree's own.
 is_lander() {
   [[ "$1" == *"$LANDER"* ]] || return 1
   local args="${1/"$ROOT/$LANDER"/$LANDER}"
-  local node='([^ ]*/)?(node|nodejs)( --[^ ]+)* ([^ ]*/)?scripts/pr-land\.js'
+  local node='([^ ]*/)?(node|nodejs)(( --[^ ]+)*) ([^ ]*/)?scripts/pr-land\.js'
   local process="^${node}( .*)?$"
   local wrapper="^([^ ]*/)?(sh|bash|dash) -c ${node}( [^;&|<>]*)?$"
-  [[ "$args" =~ $process || "$args" =~ $wrapper ]]
+  local flags
+  if [[ "$args" =~ $process ]]; then flags="${BASH_REMATCH[3]}"
+  elif [[ "$args" =~ $wrapper ]]; then flags="${BASH_REMATCH[5]}"
+  else return 1
+  fi
+  local runs_something_else=' --(eval|print|interactive)[= ]'
+  [[ ! "$flags " =~ $runs_something_else ]]
 }
 
 # ours | other | gone | unknown. A worktree nested in this one (.claude/worktrees/x
@@ -87,7 +94,13 @@ is_lander() {
 owner_of() {
   local cwd top
   if ! cwd="$(process_cwd "$1")"; then
-    if kill -0 "$1" 2>/dev/null; then echo unknown; else echo gone; fi
+    # One that ended since the list was read has no folder: Z until its parent collects
+    # it, E on a Mac while it exits. A state that cannot be read is not one of them.
+    kill -0 "$1" 2>/dev/null || { echo gone; return; }
+    case "$(ps -o stat= -p "$1" 2>/dev/null)" in
+      Z*|*E*) echo gone ;;
+      *) echo unknown ;;
+    esac
     return
   fi
   case "$cwd" in

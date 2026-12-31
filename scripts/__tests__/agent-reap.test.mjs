@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -99,25 +99,34 @@ test('a real reap of a merged, clean worktree leaves no worktree and no branch',
   }
 });
 
-// The cleanup half. Each worker carries the two scripts a real worktree has, as stubs that
-// log who ran them and from where; they are committed, so the worktree stays clean.
+// The cleanup half, over stubs that log who ran them and from where. The lander script is the
+// one beside agent-reap.sh; each worker carries its own slot script and an old lander script
+// that cannot run here, committed so the worktree stays clean.
 function withCleanupStubs(f, names) {
   const log = path.join(f.tmp, 'cleanup.log');
+  const tools = path.join(f.tmp, 'tools');
+  fs.mkdirSync(path.join(tools, 'lib'), { recursive: true });
+  for (const file of ['agent-reap.sh', 'lib/submodule-work.sh']) {
+    fs.copyFileSync(path.join(path.dirname(SCRIPT), file), path.join(tools, file));
+  }
+  fs.writeFileSync(path.join(tools, 'pr-land-bg.sh'),
+    '#!/usr/bin/env bash\necho "lander $1 $PWD" >> "$REAP_TEST_LOG"\nexit "${REAP_TEST_LANDER_EXIT:-0}"\n', { mode: 0o755 });
   for (const name of names) {
     const wt = path.join(f.root, '.claude', 'worktrees', name);
     if (!fs.existsSync(wt)) git(f.root, 'worktree', 'add', '-q', '-b', `feat/${name}`, wt, 'origin/develop');
     fs.mkdirSync(path.join(wt, 'scripts'), { recursive: true });
-    fs.writeFileSync(path.join(wt, 'scripts', 'pr-land-bg.sh'), '#!/usr/bin/env bash\necho "lander $1 $PWD" >> "$REAP_TEST_LOG"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(wt, 'scripts', 'pr-land-bg.sh'), '#!/usr/bin/env bash\necho "old lander script" >> "$REAP_TEST_LOG"\nexit 127\n', { mode: 0o755 });
     fs.writeFileSync(path.join(wt, 'scripts', 'agent-env.sh'), 'echo "slot $1 $PWD" >> "$REAP_TEST_LOG"\n');
     git(wt, 'add', 'scripts');
     git(wt, 'commit', '-q', '-m', `stubs for ${name}`);
     git(f.root, 'merge', '-q', '--no-ff', '-m', `merge ${name}`, git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'));
   }
   git(f.root, 'push', '-q', 'origin', 'develop');
-  const run = (...args) => spawnSync('bash', [SCRIPT, '--session', 'no-such-session-reap-test', ...args],
-    { cwd: f.root, encoding: 'utf8', env: { ...process.env, REAP_TEST_LOG: log } });
+  const env = { ...process.env, REAP_TEST_LOG: log };
+  const run = (...args) => spawnSync('bash', [path.join(tools, 'agent-reap.sh'), '--session', 'no-such-session-reap-test', ...args],
+    { cwd: f.root, encoding: 'utf8', env });
   const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []);
-  return { run, lines };
+  return { env, run, lines };
 }
 
 test('a reap stops the lander, then frees the slot, in the selected worktree only, before deleting it', () => {
@@ -133,6 +142,65 @@ test('a reap stops the lander, then frees the slot, in the selected worktree onl
     assert.ok(fs.existsSync(path.join(other, 'scripts', 'agent-env.sh')), 'the other worker is untouched');
     assert.notEqual(git(f.root, 'branch', '--list', 'feat/w2-other'), '');
   } finally {
+    fs.rmSync(f.tmp, { recursive: true, force: true });
+  }
+});
+
+test('a lander script that fails, whatever its exit code, stops the reap with nothing deleted', () => {
+  const f = fixture();
+  try {
+    const { env, run, lines } = withCleanupStubs(f, ['w1-thing']);
+    // 3: cannot tell whose a lander is. 1, 2, 127, 128: it did not get to look.
+    for (const code of ['3', '1', '2', '127', '128']) {
+      env.REAP_TEST_LANDER_EXIT = code;
+      const r = run('w1-thing');
+      assert.equal(r.status, 2, `exit ${code}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`REFUSED .*lander.*exit ${code}\\b`));
+      assert.ok(fs.existsSync(path.join(f.wt, 'a.txt')));
+      assert.notEqual(git(f.root, 'branch', '--list', 'feat/thing'), '');
+    }
+    assert.ok(lines().every((l) => l.startsWith('lander ')), 'its slot is not freed either');
+    env.REAP_TEST_LANDER_EXIT = '0';
+    assert.equal(run('w1-thing').status, 0);
+    assert.ok(!fs.existsSync(f.wt));
+  } finally {
+    fs.rmSync(f.tmp, { recursive: true, force: true });
+  }
+});
+
+test('with the real lander script: an unreadable lander stops the reap, a readable one is stopped and the reap goes on', async () => {
+  const f = fixture();
+  let lander;
+  try {
+    // As a consumer has it, plus an idle lander.
+    fs.mkdirSync(path.join(f.wt, 'scripts'));
+    fs.writeFileSync(path.join(f.wt, 'scripts/pr-land.js'), 'setInterval(() => {}, 1000);\n');
+    fs.symlinkSync(path.join(path.dirname(SCRIPT), 'pr-land-bg.sh'), path.join(f.wt, 'scripts/pr-land-bg.sh'));
+    git(f.wt, 'add', 'scripts');
+    git(f.wt, 'commit', '-q', '-m', 'scripts');
+    merge(f);
+    lander = spawn(process.execPath, ['scripts/pr-land.js'], { cwd: f.wt, stdio: 'ignore' });
+    const exited = new Promise((resolve) => lander.once('exit', resolve));
+    await new Promise((resolve, reject) => lander.once('spawn', resolve).once('error', reject));
+
+    // What reads a process's folder: lsof on a Mac, readlink on Linux.
+    const bin = path.join(f.tmp, 'bin');
+    fs.mkdirSync(bin);
+    for (const name of ['lsof', 'readlink']) fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const args = [SCRIPT, '--session', 'no-such-session-reap-test', 'w1-thing'];
+    const refused = spawnSync('bash', args,
+      { cwd: f.root, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.ok(fs.existsSync(path.join(f.wt, 'a.txt')), 'the worktree was deleted under a lander nobody could place');
+    assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, new RegExp(`cannot tell whose[^]*\\b${lander.pid}\\b[^]*REFUSED`));
+    assert.equal(lander.exitCode ?? lander.signalCode, null, 'the lander still runs');
+
+    const r = spawnSync('bash', args, { cwd: f.root, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    await exited;
+    assert.ok(!fs.existsSync(f.wt));
+  } finally {
+    lander?.kill('SIGKILL');
     fs.rmSync(f.tmp, { recursive: true, force: true });
   }
 });

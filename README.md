@@ -72,7 +72,8 @@ multiple projects as a git submodule so a single copy is the source of truth.
   messages accepted, startup dialogs answered, the run confirmed started.
 - **scripts/agent-reap.sh** — reaps one finished worker: refuses (exit 2) unless its worktree is
   clean, its HEAD is on `origin/<base>` and no submodule holds unpushed commits or a stash, then stops its lander, frees its slot, closes its
-  window, removes the worktree, prunes, and `branch -d`. Never `worktree remove --force`.
+  window, removes the worktree, prunes, and `branch -d`. If it cannot tell whether a lander is
+  still running there, it refuses too and deletes nothing. Never `worktree remove --force`.
 - **scripts/pr-land-bg.sh** — runs `pnpm pr:land` in a tmux session that survives, and
   stops only this worktree's lander (`--kill`), never another's. macOS and Linux. Exit **3**:
   it could not tell whose a lander is, so it stopped (or started) nothing on a guess.
