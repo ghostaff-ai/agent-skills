@@ -188,7 +188,9 @@ review gate rather than silently auto-merging something it never declared.
   the vacuous-green guard either blocks needlessly or — worse — reads "no run dispatched" as
   "tests passed". A diff matching no gate is marked UNVERIFIED and rests on review alone.
 - `requiredLanes` are exact check names (as `gh pr checks` prints them) that must reach
-  SUCCESS: SKIPPED counts as failed, and not-yet-reported counts as pending. They are
+  SUCCESS: SKIPPED counts as failed, and not-yet-reported counts as pending, as does any
+  other end without a result: a CANCELLED lane is named in the log and waited on until it
+  runs again, or until `checksTimeoutMs` hands the PR to a human (exit `30`). They are
   enforced **only when their own gate matches the diff** — that is why they live per gate.
   One list for the whole repo would demand workflow A's lane on a diff that only dispatches
   workflow B, and every such PR would wedge. List only a job that runs whenever its workflow
